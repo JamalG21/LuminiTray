@@ -1451,7 +1451,7 @@ $count
                     SetDword(s, "perf_disable_hibernation", Registry.LocalMachine, @"SYSTEM\CurrentControlSet\Control\Power", "HibernateEnabled", on ? 0 : 1);
                     try
                     {
-                        using var p = Process.Start(new ProcessStartInfo("powercfg.exe", on ? "-h off" : "-h on") { CreateNoWindow = true, UseShellExecute = false });
+                        using var p = Process.Start(SystemProcessHelper.CreateSystemToolStartInfo("powercfg.exe", on ? "-h off" : "-h on", redirectOutput: false));
                         p?.WaitForExit(3000);
                     }
                     catch { }
@@ -1461,7 +1461,7 @@ $count
                     RestoreDword(s, "perf_disable_hibernation", Registry.LocalMachine, @"SYSTEM\CurrentControlSet\Control\Power", "HibernateEnabled");
                     try
                     {
-                        using var p = Process.Start(new ProcessStartInfo("powercfg.exe", "-h on") { CreateNoWindow = true, UseShellExecute = false });
+                        using var p = Process.Start(SystemProcessHelper.CreateSystemToolStartInfo("powercfg.exe", "-h on", redirectOutput: false));
                         p?.WaitForExit(3000);
                     }
                     catch { }
@@ -2216,12 +2216,7 @@ $count
     {
         try
         {
-            var psi = new ProcessStartInfo("powercfg.exe", args)
-            {
-                RedirectStandardOutput = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
+            var psi = SystemProcessHelper.CreateSystemToolStartInfo("powercfg.exe", args);
             using var p = Process.Start(psi)!;
             string output = p.StandardOutput.ReadToEnd();
             p.WaitForExit(5000);

@@ -84,15 +84,7 @@ public partial class MainWindow
     {
         try
         {
-            bool elevated = SpecialShortcutService.IsProcessElevated();
-            var psi = new ProcessStartInfo
-            {
-                FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "shutdown.exe"),
-                Arguments = "/r /fw /t 0",
-                UseShellExecute = !elevated,
-                CreateNoWindow = elevated,
-                Verb = elevated ? "" : "runas"
-            };
+            var psi = SystemProcessHelper.CreateSystemToolStartInfo("shutdown.exe", "/r /fw /t 0", elevated: true, redirectOutput: false);
             Process.Start(psi);
         }
         catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)

@@ -21,6 +21,15 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        try
+        {
+            string baseDir = AppContext.BaseDirectory;
+            Environment.CurrentDirectory = (!string.IsNullOrEmpty(baseDir) && System.IO.Directory.Exists(baseDir))
+                ? baseDir
+                : Environment.SystemDirectory;
+        }
+        catch { }
+
         AppDomain.CurrentDomain.UnhandledException += (s, ev) =>
         {
             try

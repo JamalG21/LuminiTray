@@ -312,21 +312,14 @@ public static class SpecialShortcutService
     private static (bool Success, string Message) RunPowerShellElevated(string script)
     {
         string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(script));
-        bool elevated = IsProcessElevated();
+        bool elevated = SystemProcessHelper.IsProcessElevated();
 
         try
         {
-            var psi = new ProcessStartInfo
-            {
-                FileName = "powershell.exe",
-                Arguments = $"-NoProfile -ExecutionPolicy Bypass -EncodedCommand {encoded}",
-                UseShellExecute = !elevated,
-                CreateNoWindow = elevated,
-                WindowStyle = ProcessWindowStyle.Hidden,
-                Verb = elevated ? "" : "runas",
-                RedirectStandardError = elevated,
-                RedirectStandardOutput = elevated
-            };
+            var psi = SystemProcessHelper.CreateSystemToolStartInfo(
+                "powershell.exe",
+                $"-NoProfile -ExecutionPolicy Bypass -EncodedCommand {encoded}",
+                elevated: true);
 
             using var proc = Process.Start(psi);
             if (proc == null)
@@ -355,20 +348,13 @@ public static class SpecialShortcutService
 
     private static (bool Success, string Message) RunSchtasksDeleteElevated(string taskName)
     {
-        bool elevated = IsProcessElevated();
         try
         {
-            var psi = new ProcessStartInfo
-            {
-                FileName = SchtasksExePath,
-                Arguments = $"/delete /tn \"{taskName}\" /f",
-                UseShellExecute = !elevated,
-                CreateNoWindow = elevated,
-                WindowStyle = ProcessWindowStyle.Hidden,
-                Verb = elevated ? "" : "runas",
-                RedirectStandardError = elevated,
-                RedirectStandardOutput = elevated
-            };
+            bool elevated = SystemProcessHelper.IsProcessElevated();
+            var psi = SystemProcessHelper.CreateSystemToolStartInfo(
+                "schtasks.exe",
+                $"/delete /tn \"{taskName}\" /f",
+                elevated: true);
 
             using var proc = Process.Start(psi);
             if (proc == null)

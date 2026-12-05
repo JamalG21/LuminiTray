@@ -3,6 +3,31 @@
 Todas as alterações notáveis deste projeto serão documentadas neste arquivo.
 O formato é baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.0.0/), e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [0.38.0] - 2026-12-05
+
+### 🚀 Adicionado & Aprimorado
+- **Alternância CPU / GPU no Gráfico da Visão Geral (`PageDash`):**
+  - Adicionados os chips **`CPU`** e **`GPU`** (`DashSourcePanel`) na barra de opções do gráfico para alternar qual componente fica em destaque (valor principal, variação, preenchimento de área e marcador ao vivo) e qual fica como linha de referência tracejada.
+  - Clicar no bloco secundário no canto superior direito do gráfico (`BtnDashSwapPrimary`) também alterna instantaneamente entre CPU e GPU.
+
+## [0.37.0] - 2026-11-26
+
+### 🚀 Adicionado & Aprimorado
+- **Botão Atualizar no Analisador de Espaço em Disco (`Discos -> Analisador de Espaço`):**
+  - Adicionado botão **`↻ Atualizar`** (`BtnDiskSpaceRefresh`) ao lado de `Abrir no Explorador` para re-escanear imediatamente o disco ou pasta selecionada ignorando o cache (`forceRefresh`), atualizando os cartões de espaço livre e restaurando a subpasta aberta (ou o diretório pai existente caso a pasta visualizada tenha sido excluída).
+
+## [0.36.0] - 2026-11-24
+
+### 🚀 Adicionado & Aprimorado (Compatibilidade Universal para Notebooks e PCs)
+- **Blindagem Global de Processos (`SystemProcessHelper` & `App.OnStartup`):**
+  - Resolvido o erro `Acesso negado` ao iniciar `schtasks.exe` e outras ferramentas nativas (`powercfg.exe`, `wevtutil.exe`, `powershell.exe`, `shutdown.exe`) quando o `LuminiTray.exe` é executado a partir da Área de Trabalho, Downloads ou OneDrive, garantindo `WorkingDirectory = System32` e normalização de diretório na inicialização.
+- **Controle Térmico em 3 Camadas para Notebooks:**
+  - **Camada 1 — Controle Térmico Universal V2 (`NotebookThermalBackend`):** além de Política de Resfriamento (Ativo/Passivo) e Teto de CPU, agora controla automaticamente o **Turbo Boost** (Desativado no Silencioso, Eficiente no Equilibrado e Agressivo no Desempenho) e o **Power Mode Overlay** do Windows para notebooks *Modern Standby (S0)*, com restauração integral do snapshot original ao sair. O botão **`Travar 100%`** e todos os presets agora aplicam a política térmica instantaneamente no notebook.
+  - **Camada 2 — Detecção Segura OEM WMI (`NotebookOemWmiBackend`):** sondagem não-intrusiva automática de interfaces WMI oficiais (ASUS `AsusAtkWmi_WMNB` e Lenovo `LENOVO_GAMEZONE_DATA`).
+  - **Camada 3 — Modo Experimental EC Estilo NBFC (`NotebookEcFanController`, Opt-In):** perfis pré-configurados por fabricante (`Clevo/Positivo/VAIO`, `TongFang/Avell`, `Acer`, `ASUS`, `Lenovo`, `MSI`, `HP` e modo `Personalizado`) via PawnIO (`LpcACPIEC`), com teste de leitura, confirmação explícita de risco e fail-safe automático para a BIOS.
+- **Sensores Multi-Camada & Suporte a APUs / GPUs Integradas (`SensorMonitor`):**
+  - Priorização aprimorada de sensores de CPU AMD Ryzen Mobile (`Cores (Max)` / `Core (Tctl/Tdie)` / `CPU Package`) evitando confusão com sensores gráficos `GFX`/`SoC`, leitura de temperatura da iGPU via sensor `GFX` da APU quando não há dGPU dedicada, e fallback térmico automático via Windows Performance Counters / ACPI (`MSAcpi_ThermalZoneTemperature`).
+
 ## [0.35.0] - 2026-11-24
 
 ### 🚀 Adicionado & Aprimorado

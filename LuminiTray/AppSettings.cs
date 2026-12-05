@@ -285,6 +285,12 @@ public class FanControlSaveSettings
     public double TempAlertCriticalC { get; set; } = 80.0;
     public double TempAlertOrangeOffsetC { get; set; } = 7.0;
     public double TempAlertYellowOffsetC { get; set; } = 15.0;
+    public bool ExperimentalEcEnabled { get; set; } = false;
+    public string ExperimentalEcProfileId { get; set; } = "clevo_vaio";
+    public int CustomEcWriteReg { get; set; } = 0x68;
+    public int CustomEcReadReg { get; set; } = 0x68;
+    public int CustomEcMaxVal { get; set; } = 0xFF;
+    public int CustomEcResetVal { get; set; } = 0x00;
     public Dictionary<string, FanChannelSaveState> Channels { get; set; } = new();
     public FanCurveSaveConfig? CpuCurve { get; set; }
     public FanCurveSaveConfig? GpuCurve { get; set; }

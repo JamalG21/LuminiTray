@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Linq;
+using System.Management;
 using System.Threading.Tasks;
 using System.Windows;
 using LibreHardwareMonitor.Hardware;
@@ -397,6 +398,17 @@ public sealed class SensorMonitor : IDisposable
 
         if (hwType == HardwareType.Cpu)
         {
+            // Sensores gráficos integrados (APU GFX / GT) e cache/SoC não devem sobrescrever a temperatura dos núcleos da CPU
+            if (sensorName.Equals("GFX", StringComparison.OrdinalIgnoreCase) ||
+                sensorName.Contains("iGPU", StringComparison.OrdinalIgnoreCase) ||
+                sensorName.Equals("GT", StringComparison.OrdinalIgnoreCase) ||
+                sensorName.Equals("Graphics", StringComparison.OrdinalIgnoreCase))
+                return 15;
+
+            if (sensorName.Equals("SoC", StringComparison.OrdinalIgnoreCase) ||
+                sensorName.Contains("L3 Cache", StringComparison.OrdinalIgnoreCase))
+                return 20;
+
             if (sensorName.Equals("Core (Tctl/Tdie)", StringComparison.OrdinalIgnoreCase) ||
                 sensorName.Equals("CPU Package", StringComparison.OrdinalIgnoreCase))
                 return 100;
@@ -405,9 +417,11 @@ public sealed class SensorMonitor : IDisposable
                 sensorName.Contains("Package", StringComparison.OrdinalIgnoreCase))
                 return 95;
 
-            if (sensorName.Equals("Core Max", StringComparison.OrdinalIgnoreCase) ||
-                sensorName.Contains("Core Max", StringComparison.OrdinalIgnoreCase))
-                return 85;
+            if (sensorName.Equals("Cores (Max)", StringComparison.OrdinalIgnoreCase) ||
+                sensorName.Equals("Core Max", StringComparison.OrdinalIgnoreCase) ||
+                sensorName.Contains("Core Max", StringComparison.OrdinalIgnoreCase) ||
+                sensorName.Contains("Cores (Max)", StringComparison.OrdinalIgnoreCase))
+                return 88;
 
             if (sensorName.Equals("CCD1 (Tdie)", StringComparison.OrdinalIgnoreCase))
                 return 78;
@@ -444,6 +458,17 @@ public sealed class SensorMonitor : IDisposable
     /// </summary>
     public int GetGpuTempPriority(string sensorName, string hwName, HardwareType hwType)
     {
+        if (hwType == HardwareType.Cpu)
+        {
+            if (sensorName.Equals("GFX", StringComparison.OrdinalIgnoreCase) ||
+                sensorName.Contains("iGPU", StringComparison.OrdinalIgnoreCase) ||
+                sensorName.Equals("GT", StringComparison.OrdinalIgnoreCase) ||
+                sensorName.Equals("Graphics", StringComparison.OrdinalIgnoreCase) ||
+                sensorName.Equals("GPU", StringComparison.OrdinalIgnoreCase))
+                return 25;
+            return -1;
+        }
+
         if (hwType is not (HardwareType.GpuNvidia or HardwareType.GpuAmd or HardwareType.GpuIntel))
             return -1;
 
@@ -516,8 +541,82 @@ public sealed class SensorMonitor : IDisposable
                 _mainCpuTempPriority = bestPrio;
                 return best.RawValue;
             }
-            return null;
+            return TryReadFallbackCpuTemperature();
         }
+    }
+
+    private float? _cachedFallbackCpuTemp;
+    private DateTime _lastFallbackCpuTempUtc = DateTime.MinValue;
+
+    /// <summary>
+    /// Fallback universal via Contadores Térmicos do Windows e ACPI (root\WMI) quando LHM não expõe temperatura de CPU
+    /// (comum em notebooks travados pela BIOS, HVCI ou sem driver de kernel). Cache de 2s.
+    /// </summary>
+    private float? TryReadFallbackCpuTemperature()
+    {
+        var now = DateTime.UtcNow;
+        if ((now - _lastFallbackCpuTempUtc).TotalSeconds < 2.0)
+            return _cachedFallbackCpuTemp;
+
+        _lastFallbackCpuTempUtc = now;
+        float? found = null;
+
+        try
+        {
+            using var searcher = new ManagementObjectSearcher("SELECT HighPrecisionTemperature, Temperature FROM Win32_PerfFormattedData_Counters_ThermalZoneInformation");
+            foreach (ManagementObject mo in searcher.Get())
+            {
+                using (mo)
+                {
+                    if (mo["HighPrecisionTemperature"] is uint hp && hp > 2731)
+                    {
+                        double c = (hp / 10.0) - 273.15;
+                        if (c is > 10.0 and < 125.0)
+                        {
+                            found = (float)c;
+                            break;
+                        }
+                    }
+                    if (mo["Temperature"] is uint t && t > 273)
+                    {
+                        double c = t - 273.15;
+                        if (c is > 10.0 and < 125.0)
+                        {
+                            found = (float)c;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        catch { }
+
+        if (found == null)
+        {
+            try
+            {
+                using var searcher = new ManagementObjectSearcher(@"root\WMI", "SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature");
+                foreach (ManagementObject mo in searcher.Get())
+                {
+                    using (mo)
+                    {
+                        if (mo["CurrentTemperature"] is uint raw && raw > 2731)
+                        {
+                            double c = (raw / 10.0) - 273.15;
+                            if (c is > 10.0 and < 125.0)
+                            {
+                                found = (float)c;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        _cachedFallbackCpuTemp = found;
+        return found;
     }
 
     /// <summary>Temperatura principal da GPU (GPU Core da placa de vídeo principal), idêntica ao HWMonitor e à aba Sensores.</summary>

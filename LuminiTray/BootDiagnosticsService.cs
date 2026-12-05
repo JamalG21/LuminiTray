@@ -144,13 +144,7 @@ public static class BootDiagnosticsService
 
         try
         {
-            var psi = new ProcessStartInfo("wevtutil.exe", $"cl \"{DiagLogName}\"")
-            {
-                CreateNoWindow = true,
-                UseShellExecute = false,
-                RedirectStandardError = true,
-                RedirectStandardOutput = true
-            };
+            var psi = SystemProcessHelper.CreateSystemToolStartInfo("wevtutil.exe", $"cl \"{DiagLogName}\"");
             using var p = Process.Start(psi);
             p?.WaitForExit(4000);
         }

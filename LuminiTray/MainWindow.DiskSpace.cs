@@ -33,6 +33,14 @@ public partial class MainWindow
             TxtTreemapEmpty.Text = "Selecione um disco acima ou escolha uma pasta para analisar.";
             TxtTreemapEmpty.Visibility = Visibility.Visible;
         }
+
+        UpdateDiskRefreshButtonState();
+    }
+
+    private void UpdateDiskRefreshButtonState()
+    {
+        if (BtnDiskSpaceRefresh != null)
+            BtnDiskSpaceRefresh.IsEnabled = !string.IsNullOrWhiteSpace(_selectedDrivePath) && !_diskSpaceScanning;
     }
 
     private void PopulateDriveCards()
@@ -175,34 +183,65 @@ public partial class MainWindow
         _diskSpaceCurrentFolder = null;
         _diskSpaceNavHistory.Clear();
         _selectedDrivePath = null;
+
         if (PgbDiskSpaceScan != null) PgbDiskSpaceScan.Visibility = Visibility.Collapsed;
+        UpdateDiskRefreshButtonState();
     }
 
-    private void ApplyDiskScanResult(DiskScanResult result, bool fromCache = false)
+    private void BtnDiskSpaceRefresh_Click(object sender, RoutedEventArgs e)
+    {
+        if (_diskSpaceScanning || string.IsNullOrWhiteSpace(_selectedDrivePath))
+            return;
+
+        string? currentSubfolder = _diskSpaceCurrentFolder?.FullPath;
+        ScanDiskPathAsync(_selectedDrivePath, forceRefresh: true, restoreSubfolderPath: currentSubfolder);
+    }
+
+    private void ApplyDiskScanResult(DiskScanResult result, bool fromCache = false, string? restoreSubfolderPath = null)
     {
         _diskScanResult = result;
         _diskSpaceRoot = result.Root;
-        _diskSpaceCurrentFolder = result.Root;
         _diskSpaceNavHistory.Clear();
 
-        UpdateDiskSpaceFolderView(result.Root);
+        DiskSpaceItem targetFolder = result.Root;
+        if (!string.IsNullOrWhiteSpace(restoreSubfolderPath))
+        {
+            string targetNorm = restoreSubfolderPath.TrimEnd('\\');
+            while (!string.Equals(targetFolder.FullPath.TrimEnd('\\'), targetNorm, StringComparison.OrdinalIgnoreCase))
+            {
+                var next = targetFolder.Children.FirstOrDefault(c =>
+                    c.IsDirectory &&
+                    (string.Equals(c.FullPath.TrimEnd('\\'), targetNorm, StringComparison.OrdinalIgnoreCase) ||
+                     targetNorm.StartsWith(c.FullPath.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)));
+                if (next == null) break;
+                _diskSpaceNavHistory.Push(targetFolder);
+                targetFolder = next;
+            }
+        }
+
+        _diskSpaceCurrentFolder = targetFolder;
+        UpdateDiskSpaceFolderView(targetFolder);
 
         string cacheTag = fromCache ? " · em cache" : "";
         TxtDiskScanStats.Text = $"{result.Root.FileCount:N0} arquivos · {result.Root.FolderCount:N0} pastas · lido em {result.Elapsed.TotalSeconds:N1} s{cacheTag} · {result.AccessDeniedCount} pastas sem acesso · {result.ReparseCount} atalhos de pasta não seguidos";
+        UpdateDiskRefreshButtonState();
     }
 
-    private async void ScanDiskPathAsync(string rootPath)
+    private async void ScanDiskPathAsync(string rootPath, bool forceRefresh = false, string? restoreSubfolderPath = null)
     {
         _diskSpaceCts?.Cancel();
         _diskSpaceCts?.Dispose();
         _diskSpaceCts = null;
         int gen = ++_diskScanGeneration;
 
+        if (forceRefresh)
+            _diskScanCache.Remove(rootPath);
+
         if (_diskScanCache.TryGetValue(rootPath, out var cached))
         {
             _diskSpaceScanning = false;
             PgbDiskSpaceScan.Visibility = Visibility.Collapsed;
-            ApplyDiskScanResult(cached, fromCache: true);
+            ApplyDiskScanResult(cached, fromCache: true, restoreSubfolderPath: restoreSubfolderPath);
             return;
         }
 
@@ -210,6 +249,7 @@ public partial class MainWindow
         _diskSpaceCts = cts;
 
         _diskSpaceScanning = true;
+        UpdateDiskRefreshButtonState();
         PgbDiskSpaceScan.Visibility = Visibility.Visible;
         TxtDiskFolderTotalSize.Text = "Lendo…";
         TxtDiskSpaceBreadcrumb.Text = $"Varrendo {rootPath}…";
@@ -234,7 +274,8 @@ public partial class MainWindow
             if (gen != _diskScanGeneration) return;
 
             _diskScanCache[rootPath] = result;
-            ApplyDiskScanResult(result, fromCache: false);
+            PopulateDriveCards();
+            ApplyDiskScanResult(result, fromCache: false, restoreSubfolderPath: restoreSubfolderPath);
         }
         catch (OperationCanceledException)
         {
@@ -258,6 +299,7 @@ public partial class MainWindow
             {
                 _diskSpaceScanning = false;
                 PgbDiskSpaceScan.Visibility = Visibility.Collapsed;
+                UpdateDiskRefreshButtonState();
             }
         }
     }

@@ -226,10 +226,7 @@ public static class WindowsTweaks
 
     private static string PowerCfg(string args)
     {
-        var psi = new ProcessStartInfo("powercfg.exe", args)
-        {
-            RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true
-        };
+        var psi = SystemProcessHelper.CreateSystemToolStartInfo("powercfg.exe", args);
         using var p = Process.Start(psi)!;
         string output = p.StandardOutput.ReadToEnd();
         p.WaitForExit(5000);

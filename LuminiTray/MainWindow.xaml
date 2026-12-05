@@ -1038,26 +1038,39 @@
 
                     </StackPanel>
 
-                    <StackPanel HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,0,6">
-
-                      <TextBlock Text="GPU" Style="{StaticResource Label}" HorizontalAlignment="Right" Margin="0,0,0,2" />
-
-                      <TextBlock Name="DashChartValue2" Text="—" FontFamily="{StaticResource Mono}" FontSize="22" Foreground="{DynamicResource Muted}" HorizontalAlignment="Right" />
-
-                    </StackPanel>
+                    <Button Name="BtnDashSwapPrimary" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,0,6" Background="Transparent" BorderThickness="0" Padding="4,2" Cursor="Hand" ToolTip="Clique para alternar o gráfico principal entre CPU e GPU" Click="DashSwapPrimary_Click">
+                      <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                          <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter />
+                          </Border>
+                        </ControlTemplate>
+                      </Button.Template>
+                      <StackPanel HorizontalAlignment="Right">
+                        <TextBlock Name="DashChartLabel2" Text="GPU" Style="{StaticResource Label}" HorizontalAlignment="Right" Margin="0,0,0,2" />
+                        <TextBlock Name="DashChartValue2" Text="—" FontFamily="{StaticResource Mono}" FontSize="22" Foreground="{DynamicResource Muted}" HorizontalAlignment="Right" />
+                      </StackPanel>
+                    </Button>
 
                   </Grid>
 
                   <Grid Margin="0,16,0,8">
 
-                    <StackPanel Name="DashRangePanel" Orientation="Horizontal">
+                    <StackPanel Orientation="Horizontal">
+                      <StackPanel Name="DashSourcePanel" Orientation="Horizontal" Margin="0,0,12,0">
+                        <RadioButton Name="DashSourceCpu" Style="{StaticResource Chip}" GroupName="DashSource" Content="CPU" Tag="cpu" IsChecked="True" Checked="DashOption_Checked" />
+                        <RadioButton Name="DashSourceGpu" Style="{StaticResource Chip}" GroupName="DashSource" Content="GPU" Tag="gpu" Checked="DashOption_Checked" />
+                      </StackPanel>
 
-                      <RadioButton Style="{StaticResource Chip}" GroupName="DashRange" Content="1 MIN" Tag="60" Checked="DashOption_Checked" />
+                      <StackPanel Name="DashRangePanel" Orientation="Horizontal">
 
-                      <RadioButton Style="{StaticResource Chip}" GroupName="DashRange" Content="5 MIN" Tag="300" IsChecked="True" Checked="DashOption_Checked" />
+                        <RadioButton Style="{StaticResource Chip}" GroupName="DashRange" Content="1 MIN" Tag="60" Checked="DashOption_Checked" />
 
-                      <RadioButton Style="{StaticResource Chip}" GroupName="DashRange" Content="15 MIN" Tag="900" Checked="DashOption_Checked" />
+                        <RadioButton Style="{StaticResource Chip}" GroupName="DashRange" Content="5 MIN" Tag="300" IsChecked="True" Checked="DashOption_Checked" />
 
+                        <RadioButton Style="{StaticResource Chip}" GroupName="DashRange" Content="15 MIN" Tag="900" Checked="DashOption_Checked" />
+
+                      </StackPanel>
                     </StackPanel>
 
                     <StackPanel Name="DashMetricPanel" Orientation="Horizontal" HorizontalAlignment="Right">
@@ -1078,11 +1091,11 @@
 
                     <Rectangle Width="14" Height="2" Fill="{DynamicResource Fg}" VerticalAlignment="Center" Margin="0,0,6,0" />
 
-                    <TextBlock Text="CPU" Foreground="{DynamicResource Muted}" FontSize="11" Margin="0,0,16,0" />
+                    <TextBlock Name="DashLegendPrimary" Text="CPU" Foreground="{DynamicResource Muted}" FontSize="11" Margin="0,0,16,0" />
 
                     <Line X1="0" X2="14" Stroke="{DynamicResource Muted}" StrokeDashArray="3 2" VerticalAlignment="Center" Margin="0,0,6,0" />
 
-                    <TextBlock Text="GPU" Foreground="{DynamicResource Muted}" FontSize="11" />
+                    <TextBlock Name="DashLegendSecondary" Text="GPU" Foreground="{DynamicResource Muted}" FontSize="11" />
 
                   </StackPanel>
 
@@ -3499,7 +3512,10 @@
 
                   </StackPanel>
 
-                  <Button Name="BtnDiskOpenExplorer" Grid.Column="2" Style="{StaticResource OutlineButton}" Content="📂 Abrir no Explorador" Padding="12,5" FontSize="11" Click="BtnDiskOpenExplorer_Click" />
+                  <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Name="BtnDiskSpaceRefresh" Style="{StaticResource OutlineButton}" Content="↻ Atualizar" Padding="12,5" FontSize="11" Margin="0,0,8,0" IsEnabled="False" ToolTip="Ler novamente o disco ou pasta atual ignorando o cache" Click="BtnDiskSpaceRefresh_Click" />
+                    <Button Name="BtnDiskOpenExplorer" Style="{StaticResource OutlineButton}" Content="📂 Abrir no Explorador" Padding="12,5" FontSize="11" Click="BtnDiskOpenExplorer_Click" />
+                  </StackPanel>
 
                 </Grid>
 

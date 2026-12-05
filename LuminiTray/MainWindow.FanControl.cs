@@ -65,12 +65,20 @@ public partial class MainWindow
         {
             if (_fanControlService != null)
             {
-                var oldCpuPresets = _settings.FanControl?.SavedCpuPresets ?? new();
-                var oldGpuPresets = _settings.FanControl?.SavedGpuPresets ?? new();
+                var prev = _settings.FanControl;
+                var oldCpuPresets = prev?.SavedCpuPresets ?? new();
+                var oldGpuPresets = prev?.SavedGpuPresets ?? new();
 
                 _settings.FanControl = _fanControlService.ExportSettings();
                 _settings.FanControl.SavedCpuPresets = oldCpuPresets;
                 _settings.FanControl.SavedGpuPresets = oldGpuPresets;
+                if (prev != null)
+                {
+                    _settings.FanControl.TempAlertEnabled = prev.TempAlertEnabled;
+                    _settings.FanControl.TempAlertCriticalC = prev.TempAlertCriticalC;
+                    _settings.FanControl.TempAlertOrangeOffsetC = prev.TempAlertOrangeOffsetC;
+                    _settings.FanControl.TempAlertYellowOffsetC = prev.TempAlertYellowOffsetC;
+                }
                 _settings.Save();
             }
         }
@@ -271,7 +279,7 @@ public partial class MainWindow
         });
 
         string desc = p.IsLaptop
-            ? "Notebooks gerenciam o cooler pelo Embedded Controller (EC) da BIOS sem expor Super I/O PWM. Com o controle ativo, o Lumini Tray ajusta Política de Resfriamento (Passivo/Ativo) e teto de CPU no Windows seguindo a curva."
+            ? "Notebooks gerenciam o cooler pelo Embedded Controller (EC) da BIOS sem expor Super I/O PWM. Com o controle ativo, o Lumini Tray atua automaticamente via Política de Resfriamento (Passivo/Ativo), Teto de CPU, Turbo Boost Automático e Power Mode Overlay (Modern Standby S0), além de WMI oficial OEM quando disponível."
             : "Verifique se o aplicativo foi aberto como Administrador e se o driver PawnIO está ativo para acesso ao chip Super I/O.";
 
         stack.Children.Add(new TextBlock
@@ -286,7 +294,7 @@ public partial class MainWindow
         {
             _notebookThermalStatusText = new TextBlock
             {
-                Text = $"Estado atual: {_fanControlService.ThermalBackend.StatusSummary}",
+                Text = FormatNotebookThermalStatus(),
                 Foreground = (Brush)FindResource("Accent"),
                 FontSize = 12,
                 FontWeight = FontWeights.SemiBold,
@@ -294,6 +302,129 @@ public partial class MainWindow
                 TextWrapping = TextWrapping.Wrap
             };
             stack.Children.Add(_notebookThermalStatusText);
+
+            // Seção Opt-In: Modo Experimental EC (Estilo NBFC)
+            var ecBox = new Border
+            {
+                Background = (Brush)FindResource("CardSubtleBg"),
+                BorderBrush = (Brush)FindResource("Line"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(12),
+                Margin = new Thickness(0, 12, 0, 0)
+            };
+            var ecStack = new StackPanel();
+            ecStack.Children.Add(new TextBlock
+            {
+                Text = "MODO EXPERIMENTAL EC (ESTILO NBFC · AVANÇADO)",
+                Foreground = (Brush)FindResource("Fg"),
+                FontWeight = FontWeights.Bold,
+                FontSize = 11,
+                Margin = new Thickness(0, 0, 0, 4)
+            });
+            ecStack.Children.Add(new TextBlock
+            {
+                Text = "Opcional para tentar controle direto de RPM no Embedded Controller (0x62/0x66). Varia por placa-mãe e exige driver PawnIO com LpcACPIEC. O Controle Térmico Universal acima já funciona com risco zero.",
+                Foreground = (Brush)FindResource("Muted"),
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 8)
+            });
+
+            var ecControls = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+            var cmbEcProfile = new ComboBox
+            {
+                Width = 240,
+                Margin = new Thickness(0, 0, 8, 4),
+                DisplayMemberPath = nameof(EcLaptopProfile.DisplayName),
+                SelectedValuePath = nameof(EcLaptopProfile.Id),
+                ItemsSource = NotebookEcFanController.BuiltInProfiles,
+                SelectedValue = _fanControlService.EcController.ActiveProfile.Id
+            };
+            ecControls.Children.Add(cmbEcProfile);
+
+            var ecStatusText = new TextBlock
+            {
+                Text = $"Status EC: {_fanControlService.EcController.LastStatus}",
+                Foreground = (Brush)FindResource("Muted"),
+                FontSize = 11,
+                Margin = new Thickness(0, 6, 0, 0),
+                TextWrapping = TextWrapping.Wrap
+            };
+
+            var chkEcEnable = new CheckBox
+            {
+                Content = "Ativar escrita EC",
+                IsChecked = _fanControlService.EcController.IsEnabled,
+                Foreground = (Brush)FindResource("Fg"),
+                FontWeight = FontWeights.SemiBold,
+                FontSize = 11.5,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 10, 4)
+            };
+
+            var btnTestEc = new Button
+            {
+                Content = "Testar Leitura EC",
+                Style = (Style)FindResource("OutlineButton"),
+                Padding = new Thickness(10, 5, 10, 5),
+                FontSize = 11,
+                Margin = new Thickness(0, 0, 0, 4)
+            };
+
+            cmbEcProfile.SelectionChanged += (_, _) =>
+            {
+                if (cmbEcProfile.SelectedValue is string id)
+                {
+                    _fanControlService.EcController.Configure(chkEcEnable.IsChecked == true, id);
+                    ecStatusText.Text = $"Status EC: {_fanControlService.EcController.LastStatus}";
+                    SaveFanControlSettings();
+                }
+            };
+
+            btnTestEc.Click += (_, _) =>
+            {
+                if (cmbEcProfile.SelectedValue is string id)
+                    _fanControlService.EcController.Configure(chkEcEnable.IsChecked == true, id);
+                var (_, msg) = _fanControlService.EcController.TestEcRead();
+                ecStatusText.Text = $"Status EC: {msg}";
+            };
+
+            bool guardingEcCheck = false;
+            chkEcEnable.Click += (_, _) =>
+            {
+                if (guardingEcCheck) return;
+                bool wantOn = chkEcEnable.IsChecked == true;
+                if (wantOn)
+                {
+                    var confirm = MessageBox.Show(
+                        "ATENÇÃO: A escrita direta no Embedded Controller (EC) varia conforme o modelo da placa-mãe e pode não ser compatível com todos os notebooks.\n\n" +
+                        "Se ativado, o Lumini Tray devolverá o controle para a BIOS ao fechar o programa.\n\nDeseja ativar o Modo Experimental EC?",
+                        "Modo Experimental EC (NBFC)",
+                        MessageBoxButton.YesNo,
+                        MessageBoxImage.Warning);
+                    if (confirm != MessageBoxResult.Yes)
+                    {
+                        guardingEcCheck = true;
+                        chkEcEnable.IsChecked = false;
+                        guardingEcCheck = false;
+                        return;
+                    }
+                }
+
+                string profileId = cmbEcProfile.SelectedValue as string ?? "clevo_vaio";
+                _fanControlService.EcController.Configure(wantOn, profileId);
+                ecStatusText.Text = $"Status EC: {_fanControlService.EcController.LastStatus}";
+                SaveFanControlSettings();
+                _fanControlService.Tick();
+            };
+
+            ecControls.Children.Add(chkEcEnable);
+            ecControls.Children.Add(btnTestEc);
+            ecStack.Children.Add(ecControls);
+            ecStack.Children.Add(ecStatusText);
+            ecBox.Child = ecStack;
+            stack.Children.Add(ecBox);
         }
 
         var btnCopy = new Button
@@ -625,7 +756,7 @@ public partial class MainWindow
 
         if (_notebookThermalStatusText != null && _fanControlService != null)
         {
-            _notebookThermalStatusText.Text = $"Estado atual: {_fanControlService.ThermalBackend.StatusSummary}";
+            _notebookThermalStatusText.Text = FormatNotebookThermalStatus();
         }
 
         // Atualiza os rótulos de RPM nos eixos verticais
@@ -1084,6 +1215,17 @@ public partial class MainWindow
     // PRESETS E SINCRONIZAÇÃO DE SLIDERS (CPU)
     // =========================================================================
 
+    private string FormatNotebookThermalStatus()
+    {
+        if (_fanControlService == null) return "";
+        string baseText = $"Estado atual: {_fanControlService.ThermalBackend.StatusSummary}";
+        if (_fanControlService.OemWmiBackend.IsDetected)
+            baseText += $" | OEM: {_fanControlService.OemWmiBackend.StatusText}";
+        if (_fanControlService.EcController.IsEnabled)
+            baseText += $" | {_fanControlService.EcController.LastStatus}";
+        return baseText;
+    }
+
     private void SetActiveFanCpuPreset(Button? active)
     {
         Button?[] btns = { BtnFanCpuQuiet, BtnFanCpuBalanced, BtnFanCpuPerf, BtnFanCpuLock100 };
@@ -1098,10 +1240,13 @@ public partial class MainWindow
     {
         if (_fanControlService == null) return;
         SetActiveFanCpuPreset(BtnFanCpuQuiet);
+        _fanControlService.ThermalBackend.SetForceMaxCooling(false);
         var currentSource = _fanControlService.CpuCurve.TempSource;
         _fanControlService.CpuCurve = FanCurve.CreateQuiet(currentSource);
         SyncCpuCurveSliders();
         DrawCpuCurve();
+        _fanControlService.Tick();
+        UpdateFanUi();
         SaveFanControlSettings();
     }
 
@@ -1109,10 +1254,13 @@ public partial class MainWindow
     {
         if (_fanControlService == null) return;
         SetActiveFanCpuPreset(BtnFanCpuBalanced);
+        _fanControlService.ThermalBackend.SetForceMaxCooling(false);
         var currentSource = _fanControlService.CpuCurve.TempSource;
         _fanControlService.CpuCurve = new FanCurve { TempSource = currentSource };
         SyncCpuCurveSliders();
         DrawCpuCurve();
+        _fanControlService.Tick();
+        UpdateFanUi();
         SaveFanControlSettings();
     }
 
@@ -1120,10 +1268,13 @@ public partial class MainWindow
     {
         if (_fanControlService == null) return;
         SetActiveFanCpuPreset(BtnFanCpuPerf);
+        _fanControlService.ThermalBackend.SetForceMaxCooling(false);
         var currentSource = _fanControlService.CpuCurve.TempSource;
         _fanControlService.CpuCurve = FanCurve.CreatePerformance(currentSource);
         SyncCpuCurveSliders();
         DrawCpuCurve();
+        _fanControlService.Tick();
+        UpdateFanUi();
         SaveFanControlSettings();
     }
 
@@ -1131,12 +1282,14 @@ public partial class MainWindow
     {
         if (_fanControlService == null) return;
         SetActiveFanCpuPreset(BtnFanCpuLock100);
+        _fanControlService.ThermalBackend.SetForceMaxCooling(true);
         foreach (var ch in _fanControlService.Channels.Where(c => c.SourceType is FanSourceType.Motherboard or FanSourceType.Controller))
         {
             ch.IsLocked100 = true;
             ch.SetPwm(100f);
             ch.LastPulseTime = DateTime.UtcNow;
         }
+        _fanControlService.Tick();
         BuildFanCards();
         UpdateFanUi();
         SaveFanControlSettings();

@@ -143,56 +143,78 @@ public sealed class NotebookThermalBackend : IDisposable
     private static Guid SubProcessor = new("54533251-82be-4824-96c1-47b60b740d00");
     private static Guid SystemCoolingPolicy = new("94d3a615-a899-4ac5-ae2b-e4d8f634367f");
     private static Guid ProcThrottleMax = new("bc5038f7-23e0-4960-96da-33abaf5935ec");
+    private static Guid PerfBoostMode = new("be337238-0d82-4146-a960-4f3749d470c7");
+
+    // Windows Power Mode Overlays (Modern Standby S0 / Windows 10-11 EC hints)
+    public static readonly Guid OverlayBetterBattery = new("961cc777-2547-4f9d-8174-7d86181b8a7a");
+    public static readonly Guid OverlayBalanced = Guid.Empty;
+    public static readonly Guid OverlayMaxPerformance = new("ded574b5-45a0-4f42-8737-46345c09c238");
 
     private Guid _savedSchemeGuid;
     private uint? _origAcCoolingPolicy;
     private uint? _origDcCoolingPolicy;
     private uint? _origAcThrottleMax;
     private uint? _origDcThrottleMax;
+    private uint? _origAcBoostMode;
+    private uint? _origDcBoostMode;
     private bool _hasSnapshot;
 
     private uint _lastAppliedCooling = uint.MaxValue;
     private uint _lastAppliedMaxCpu = uint.MaxValue;
+    private uint _lastAppliedBoost = uint.MaxValue;
+    private Guid _lastAppliedOverlay = new("ffffffff-ffff-ffff-ffff-ffffffffffff");
 
     public bool IsActive { get; private set; }
+    public bool ForceMaxCooling { get; private set; }
     public bool IsPassiveCooling => _lastAppliedCooling == 0;
     public int CurrentMaxCpuPercent => _lastAppliedMaxCpu <= 100 ? (int)_lastAppliedMaxCpu : 100;
     public string StatusSummary { get; private set; } = "Inativo (gerenciado pelo plano do Windows)";
 
+    public void SetForceMaxCooling(bool force)
+    {
+        ForceMaxCooling = force;
+        _lastAppliedCooling = uint.MaxValue;
+        _lastAppliedMaxCpu = uint.MaxValue;
+        _lastAppliedBoost = uint.MaxValue;
+    }
+
     /// <summary>
-    /// Calcula política de resfriamento (0 = Passivo, 1 = Ativo) e teto de CPU (55%..100%)
-    /// a partir da curva de ventoinha e temperatura atual da CPU.
+    /// Sobrecarga compatível para testes/chamadas existentes: calcula Política de Resfriamento (0=Passivo, 1=Ativo) e Teto CPU.
     /// </summary>
     public static (uint coolingPolicy, uint maxCpuPercent) ComputeThermalTarget(double cpuTemp, FanCurve curve)
     {
+        var ext = ComputeExtendedThermalTarget(cpuTemp, curve, forceMax: false);
+        return (ext.coolingPolicy, ext.maxCpuPercent);
+    }
+
+    /// <summary>
+    /// Controle Térmico Universal V2: calcula Política de Resfriamento, Teto de CPU, Turbo Boost Automático e Power Mode Overlay (Modern Standby S0).
+    /// </summary>
+    public static (uint coolingPolicy, uint maxCpuPercent, uint boostMode, Guid overlayGuid, string modeLabel) ComputeExtendedThermalTarget(
+        double cpuTemp, FanCurve curve, bool forceMax = false)
+    {
+        if (forceMax)
+            return (1u, 100u, 2u, OverlayMaxPerformance, "Ativo (100% Travado)");
+
         double curvePwm = Math.Clamp(curve.Evaluate(cpuTemp), 0.0, 100.0);
 
-        // Curvas mais agressivas (>= 60% PWM pedido) usam política Ativa (1);
-        // abaixo disso priorizam resfriamento Passivo (0) para reduzir ruído da ventoinha no EC.
-        uint coolingPolicy = curvePwm >= 60.0 ? 1u : 0u;
-
-        // Se a temperatura está baixa/média e a curva pede silêncio, limita teto térmico suavemente (60% a 100%);
-        // acima de 78 °C mantém folga ou reduz conforme perfil silencioso.
-        uint maxCpu;
         if (cpuTemp >= 82.0 && curvePwm < 70.0)
         {
-            // Proteção térmica em perfil silencioso: reduz boost para baixar temperatura do EC
-            maxCpu = 75u;
+            return (0u, 75u, 0u, OverlayBetterBattery, "Passivo (Proteção Térmica)");
         }
-        else if (curvePwm <= 40.0)
+        if (curvePwm <= 40.0)
         {
-            maxCpu = 70u;
+            // Boost Desativado (0) reduz drasticamente picos térmicos e RPM da BIOS em notebooks Intel/AMD
+            return (0u, 70u, 0u, OverlayBetterBattery, "Passivo (Silencioso)");
         }
-        else if (curvePwm <= 60.0)
+        if (curvePwm <= 60.0)
         {
-            maxCpu = 85u;
-        }
-        else
-        {
-            maxCpu = 100u;
+            // Boost Eficiente (3) equilibra responsividade com baixo ruído
+            return (0u, 85u, 3u, OverlayBalanced, "Equilibrado (Boost Eficiente)");
         }
 
-        return (coolingPolicy, maxCpu);
+        // Acima de 60%: Ativo + 100% CPU + Boost Agressivo (2)
+        return (1u, 100u, 2u, OverlayMaxPerformance, "Ativo (Resfriamento)");
     }
 
     public void ApplyForTemperature(double cpuTemp, FanCurve curve)
@@ -211,9 +233,14 @@ public sealed class NotebookThermalBackend : IDisposable
                 CaptureSnapshot(activeScheme);
             }
 
-            var (targetCooling, targetMaxCpu) = ComputeThermalTarget(cpuTemp, curve);
+            var (targetCooling, targetMaxCpu, targetBoost, targetOverlay, modeLabel) =
+                ComputeExtendedThermalTarget(cpuTemp, curve, ForceMaxCooling);
 
-            if (targetCooling == _lastAppliedCooling && targetMaxCpu == _lastAppliedMaxCpu && IsActive)
+            if (targetCooling == _lastAppliedCooling &&
+                targetMaxCpu == _lastAppliedMaxCpu &&
+                targetBoost == _lastAppliedBoost &&
+                targetOverlay == _lastAppliedOverlay &&
+                IsActive)
                 return;
 
             bool changed = false;
@@ -233,14 +260,33 @@ public sealed class NotebookThermalBackend : IDisposable
                 changed = true;
             }
 
+            if (targetBoost != _lastAppliedBoost)
+            {
+                PowerWriteACValueIndex(IntPtr.Zero, ref activeScheme, ref SubProcessor, ref PerfBoostMode, targetBoost);
+                PowerWriteDCValueIndex(IntPtr.Zero, ref activeScheme, ref SubProcessor, ref PerfBoostMode, targetBoost);
+                _lastAppliedBoost = targetBoost;
+                changed = true;
+            }
+
             if (changed)
             {
                 PowerSetActiveScheme(IntPtr.Zero, ref activeScheme);
             }
 
+            if (targetOverlay != _lastAppliedOverlay)
+            {
+                try
+                {
+                    Guid ov = targetOverlay;
+                    PowerSetActiveOverlayScheme(ov);
+                    _lastAppliedOverlay = targetOverlay;
+                }
+                catch { }
+            }
+
             IsActive = true;
-            string polName = targetCooling == 0 ? "Passivo (Silencioso)" : "Ativo (Resfriamento)";
-            StatusSummary = $"{polName} · Teto CPU {targetMaxCpu}%";
+            string boostText = targetBoost switch { 0 => "Off", 3 => "Eficiente", _ => "Agressivo" };
+            StatusSummary = $"{modeLabel} · Boost {boostText} · Teto CPU {targetMaxCpu}%";
         }
         catch
         {
@@ -259,13 +305,17 @@ public sealed class NotebookThermalBackend : IDisposable
         _origDcCoolingPolicy = PowerReadDCValueIndex(IntPtr.Zero, ref scheme, ref SubProcessor, ref SystemCoolingPolicy, out uint dcCool) == 0 ? dcCool : null;
         _origAcThrottleMax = PowerReadACValueIndex(IntPtr.Zero, ref scheme, ref SubProcessor, ref ProcThrottleMax, out uint acMax) == 0 ? acMax : null;
         _origDcThrottleMax = PowerReadDCValueIndex(IntPtr.Zero, ref scheme, ref SubProcessor, ref ProcThrottleMax, out uint dcMax) == 0 ? dcMax : null;
+        _origAcBoostMode = PowerReadACValueIndex(IntPtr.Zero, ref scheme, ref SubProcessor, ref PerfBoostMode, out uint acBoost) == 0 ? acBoost : null;
+        _origDcBoostMode = PowerReadDCValueIndex(IntPtr.Zero, ref scheme, ref SubProcessor, ref PerfBoostMode, out uint dcBoost) == 0 ? dcBoost : null;
         _hasSnapshot = true;
         _lastAppliedCooling = uint.MaxValue;
         _lastAppliedMaxCpu = uint.MaxValue;
+        _lastAppliedBoost = uint.MaxValue;
     }
 
     public void RestoreOriginal()
     {
+        ForceMaxCooling = false;
         if (!_hasSnapshot)
         {
             IsActive = false;
@@ -284,8 +334,13 @@ public sealed class NotebookThermalBackend : IDisposable
                 PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref SubProcessor, ref ProcThrottleMax, _origAcThrottleMax.Value);
             if (_origDcThrottleMax.HasValue)
                 PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref SubProcessor, ref ProcThrottleMax, _origDcThrottleMax.Value);
+            if (_origAcBoostMode.HasValue)
+                PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref SubProcessor, ref PerfBoostMode, _origAcBoostMode.Value);
+            if (_origDcBoostMode.HasValue)
+                PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref SubProcessor, ref PerfBoostMode, _origDcBoostMode.Value);
 
             PowerSetActiveScheme(IntPtr.Zero, ref scheme);
+            try { PowerSetActiveOverlayScheme(OverlayBalanced); } catch { }
         }
         catch { }
         finally
@@ -293,6 +348,8 @@ public sealed class NotebookThermalBackend : IDisposable
             _hasSnapshot = false;
             _lastAppliedCooling = uint.MaxValue;
             _lastAppliedMaxCpu = uint.MaxValue;
+            _lastAppliedBoost = uint.MaxValue;
+            _lastAppliedOverlay = new Guid("ffffffff-ffff-ffff-ffff-ffffffffffff");
             IsActive = false;
             StatusSummary = "Restaurado para o plano do Windows";
         }
@@ -305,6 +362,9 @@ public sealed class NotebookThermalBackend : IDisposable
 
     [DllImport("powrprof.dll")]
     private static extern uint PowerSetActiveScheme(IntPtr UserRootPowerKey, ref Guid SchemeGuid);
+
+    [DllImport("powrprof.dll", EntryPoint = "PowerSetActiveOverlayScheme")]
+    private static extern uint PowerSetActiveOverlayScheme(Guid OverlaySchemeGuid);
 
     [DllImport("powrprof.dll")]
     private static extern uint PowerReadACValueIndex(IntPtr RootPowerKey, ref Guid SchemeGuid, ref Guid SubGroupOfPowerSettingsGuid, ref Guid PowerSettingGuid, out uint AcValueIndex);

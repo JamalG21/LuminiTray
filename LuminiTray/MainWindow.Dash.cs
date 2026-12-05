@@ -91,6 +91,12 @@ public partial class MainWindow
     // ---------------- atualização ----------------
 
     private void DashOption_Checked(object sender, RoutedEventArgs e) { if (DashChart != null) DrawDashChart(); }
+    private void DashSwapPrimary_Click(object sender, RoutedEventArgs e)
+    {
+        if (DashSourceCpu == null || DashSourceGpu == null) return;
+        if (DashSourceGpu.IsChecked == true) DashSourceCpu.IsChecked = true;
+        else DashSourceGpu.IsChecked = true;
+    }
     private void DashChart_SizeChanged(object sender, SizeChangedEventArgs e) => DrawDashChart();
     private void DashBench_Click(object sender, RoutedEventArgs e) => NavBench.IsChecked = true;
     private void DashOptimize_Click(object sender, RoutedEventArgs e) => NavOptimize.IsChecked = true;
@@ -190,25 +196,35 @@ public partial class MainWindow
 
         int range = int.Parse(CheckedTag(DashRangePanel) ?? "300");
         string metric = CheckedTag(DashMetricPanel) ?? "temp";
+        bool gpuPrimary = (CheckedTag(DashSourcePanel) ?? "cpu") == "gpu";
         Func<DashSample, float?> cpu = metric switch { "load" => s => s.CpuL, "power" => s => s.CpuW, _ => s => s.CpuT };
         Func<DashSample, float?> gpu = metric switch { "load" => s => s.GpuL, "power" => s => s.GpuW, _ => s => s.GpuT };
+        Func<DashSample, float?> primary = gpuPrimary ? gpu : cpu;
+        Func<DashSample, float?> secondary = gpuPrimary ? cpu : gpu;
+        string primaryName = gpuPrimary ? "GPU" : "CPU";
+        string secondaryName = gpuPrimary ? "CPU" : "GPU";
         string unit = metric switch { "load" => " %", "power" => " W", _ => " °C" };
         string name = metric switch { "load" => "CARGA", "power" => "CONSUMO", _ => "TEMPERATURA" };
         var data = _dash.Skip(Math.Max(0, _dash.Count - range)).ToList();
 
-        // Cabeçalho: valor atual grande + variação no período (como o par e a cotação da referência).
-        float? cNow = data.Count > 0 ? cpu(data[^1]) : null, gNow = data.Count > 0 ? gpu(data[^1]) : null;
+        // Cabeçalho: valor atual grande + variação no período (alternável entre CPU e GPU).
+        float? pNow = data.Count > 0 ? primary(data[^1]) : null, sNow = data.Count > 0 ? secondary(data[^1]) : null;
         string valFmt = metric == "temp" ? "0.0" : "0.#";
-        DashChartLabel.Text = $"CPU · {name}";
-        DashChartValue.Text = cNow is float cv ? $"{cv.ToString(valFmt)}{unit}" : "—";
-        DashChartValue2.Text = gNow is float gv ? $"{gv.ToString(valFmt)}{unit}" : "—";
+        DashChartLabel.Text = $"{primaryName} · {name}";
+        if (DashChartLabel2 != null) DashChartLabel2.Text = secondaryName;
+        if (DashLegendPrimary != null) DashLegendPrimary.Text = primaryName;
+        if (DashLegendSecondary != null) DashLegendSecondary.Text = secondaryName;
+        DashChartValue.Text = pNow is float pv ? $"{pv.ToString(valFmt)}{unit}" : "—";
+        DashChartValue2.Text = sNow is float sv ? $"{sv.ToString(valFmt)}{unit}" : "—";
         var defaultFg = TryFindResource("Fg") as Brush ?? Brushes.White;
-        DashChartValue.Foreground = metric == "temp" ? GetTempBrush(cNow, defaultFg) : defaultFg;
-        DashChartValue2.Foreground = metric == "temp" ? GetTempBrush(gNow, TryFindResource("Muted") as Brush ?? defaultFg) : (TryFindResource("Muted") as Brush ?? defaultFg);
-        var firstC = data.Select(cpu).FirstOrDefault(v => v != null);
-        DashChartDelta.Text = cNow is float a && firstC is float b
+        DashChartValue.Foreground = metric == "temp" ? GetTempBrush(pNow, defaultFg) : defaultFg;
+        DashChartValue2.Foreground = metric == "temp" ? GetTempBrush(sNow, TryFindResource("Muted") as Brush ?? defaultFg) : (TryFindResource("Muted") as Brush ?? defaultFg);
+        var firstP = data.Select(primary).FirstOrDefault(v => v != null);
+        DashChartDelta.Text = pNow is float a && firstP is float b
             ? $"{(a - b >= 0 ? "+" : "")}{a - b:0.#}{unit} em {(range >= 60 ? $"{range / 60} min" : $"{range} s")}"
-            : cNow == null && metric != "load" ? "sem leitura da CPU (veja o aviso no menu)" : "coletando…";
+            : pNow == null && metric != "load"
+                ? (gpuPrimary ? "sem leitura da GPU" : "sem leitura da CPU (veja o aviso no menu)")
+                : "coletando…";
 
         var all = data.SelectMany(s => new[] { cpu(s), gpu(s) }).Where(v => v != null).Select(v => (double)v!.Value).ToList();
         double yMin = metric == "temp" ? 20 : 0;
@@ -249,14 +265,14 @@ public partial class MainWindow
 
         if (data.Count < 2) return;
 
-        // GPU: linha tracejada discreta
-        var gLine = new Polyline { Stroke = (Brush)FindResource("Muted"), StrokeThickness = 1.5, StrokeDashArray = new DoubleCollection { 3, 2 }, StrokeLineJoin = PenLineJoin.Round };
-        for (int i = 0; i < data.Count; i++) if (gpu(data[i]) is float g) gLine.Points.Add(new Point(X(i), Y(g)));
-        DashChart.Children.Add(gLine);
+        // Secundário (GPU ou CPU): linha tracejada discreta
+        var secLine = new Polyline { Stroke = (Brush)FindResource("Muted"), StrokeThickness = 1.5, StrokeDashArray = new DoubleCollection { 3, 2 }, StrokeLineJoin = PenLineJoin.Round };
+        for (int i = 0; i < data.Count; i++) if (secondary(data[i]) is float sv2) secLine.Points.Add(new Point(X(i), Y(sv2)));
+        DashChart.Children.Add(secLine);
 
-        // CPU: área com degradê monocromático + linha
+        // Principal: área com degradê monocromático + linha
         var pts = new List<Point>();
-        for (int i = 0; i < data.Count; i++) if (cpu(data[i]) is float c) pts.Add(new Point(X(i), Y(c)));
+        for (int i = 0; i < data.Count; i++) if (primary(data[i]) is float pv2) pts.Add(new Point(X(i), Y(pv2)));
         if (pts.Count < 2) return;
         var col = fg.Color;
         var area = new Polygon

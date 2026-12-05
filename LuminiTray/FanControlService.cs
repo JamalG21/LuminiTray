@@ -269,6 +269,8 @@ public sealed class FanControlService : IDisposable
 
     public HardwarePlatformInfo PlatformInfo { get; private set; } = HardwarePlatformInfo.Detect();
     public NotebookThermalBackend ThermalBackend { get; } = new();
+    public NotebookOemWmiBackend OemWmiBackend { get; } = new();
+    public NotebookEcFanController EcController { get; } = new();
     public bool HasWritableCpuFans => _channels.Any(c => c.SourceType is FanSourceType.Motherboard or FanSourceType.Controller && !c.IsReadOnly);
 
     /// <summary>
@@ -630,10 +632,17 @@ public sealed class FanControlService : IDisposable
             }
         }
 
-        // Fallback térmico universal para notebooks sem controle PWM exposto pelo EC/BIOS
+        // Controle Térmico em 3 Camadas para Notebooks sem Super I/O PWM:
+        // Camada 1 (Universal V2): Power Policy + Teto CPU + Turbo Boost + Power Overlay (S0)
+        // Camada 2 (Auto-Detect): WMI Oficial OEM (ASUS ATK / Lenovo GameZone)
+        // Camada 3 (Opt-In Experimental): Embedded Controller (estilo NBFC)
         if (IsControlActive && PlatformInfo.IsLaptop && !HasWritableCpuFans)
         {
             ThermalBackend.ApplyForTemperature(LastCpuTemp, CpuCurve);
+            double curvePwm = ThermalBackend.ForceMaxCooling ? 100.0 : CpuCurve.Evaluate(LastCpuTemp);
+            OemWmiBackend.ApplyProfile(curvePwm, ThermalBackend.ForceMaxCooling);
+            if (EcController.IsEnabled)
+                EcController.ApplyPwm(curvePwm);
         }
     }
 
@@ -671,6 +680,8 @@ public sealed class FanControlService : IDisposable
                 catch { }
             }
             ThermalBackend.RestoreOriginal();
+            OemWmiBackend.RestoreDefault();
+            EcController.RestoreToBios();
         }
     }
 
@@ -682,6 +693,7 @@ public sealed class FanControlService : IDisposable
         sb.AppendLine($"Sistema: {Environment.OSVersion} (Admin: {(p.IsAdmin ? "Sim" : "Não")})");
         sb.AppendLine($"Equipamento: {p.Manufacturer} {p.Model} ({(p.IsLaptop ? "Notebook/Portátil" : "Desktop")})");
         sb.AppendLine($"BIOS: {p.BiosVersion} · PawnIO: {(p.IsPawnIoDetected ? "Detectado" : "Não detectado")}");
+        sb.AppendLine($"Temperaturas Atuais: CPU={LastCpuTemp:0.0} °C · GPU={LastGpuTemp:0.0} °C");
         sb.AppendLine($"Canais encontrados: {_channels.Count} (PWM graváveis CPU/Chassi: {(HasWritableCpuFans ? "Sim" : "Não")})");
 
         foreach (var ch in _channels)
@@ -691,7 +703,9 @@ public sealed class FanControlService : IDisposable
 
         if (p.IsLaptop && !HasWritableCpuFans)
         {
-            sb.AppendLine($"Fallback Térmico Windows: {ThermalBackend.StatusSummary}");
+            sb.AppendLine($"Camada 1 (Universal V2): {ThermalBackend.StatusSummary}");
+            sb.AppendLine($"Camada 2 (OEM WMI): {OemWmiBackend.OemName} · {OemWmiBackend.StatusText}");
+            sb.AppendLine($"Camada 3 (EC Experimental): {EcController.LastStatus}");
         }
 
         sb.AppendLine("Hardwares LHM:");
@@ -756,6 +770,13 @@ public sealed class FanControlService : IDisposable
         lock (_syncLock)
         {
             IsControlActive = settings.IsControlActive;
+            EcController.Configure(
+                settings.ExperimentalEcEnabled,
+                settings.ExperimentalEcProfileId,
+                settings.CustomEcWriteReg,
+                settings.CustomEcReadReg,
+                settings.CustomEcMaxVal,
+                settings.CustomEcResetVal);
 
             if (settings.CpuCurve != null && settings.CpuCurve.Points.Count >= 2)
             {
@@ -809,6 +830,12 @@ public sealed class FanControlService : IDisposable
             var s = new FanControlSaveSettings
             {
                 IsControlActive = IsControlActive,
+                ExperimentalEcEnabled = EcController.IsEnabled,
+                ExperimentalEcProfileId = EcController.ActiveProfile.Id,
+                CustomEcWriteReg = EcController.ActiveProfile.WriteRegister,
+                CustomEcReadReg = EcController.ActiveProfile.ReadRegister,
+                CustomEcMaxVal = EcController.ActiveProfile.MaxValue,
+                CustomEcResetVal = EcController.ActiveProfile.BiosRestoreValue,
                 CpuCurve = new FanCurveSaveConfig
                 {
                     Name = CpuCurve.Name,

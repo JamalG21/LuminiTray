@@ -21,13 +21,7 @@ public static class AutoStartManager
     {
         try
         {
-            var psi = new ProcessStartInfo("schtasks.exe", $"/query /tn \"{TaskName}\"")
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
+            var psi = SystemProcessHelper.CreateSystemToolStartInfo("schtasks.exe", $"/query /tn \"{TaskName}\"");
             using var p = Process.Start(psi);
             if (p == null) return false;
             p.WaitForExit(3000);
@@ -76,13 +70,7 @@ public static class AutoStartManager
     {
         try
         {
-            var psi = new ProcessStartInfo("schtasks.exe", args)
-            {
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
+            var psi = SystemProcessHelper.CreateSystemToolStartInfo("schtasks.exe", args);
             using var p = Process.Start(psi);
             if (p == null) return (-1, "Não foi possível iniciar o schtasks.exe.");
             string stdout = p.StandardOutput.ReadToEnd();
@@ -181,13 +169,7 @@ public static class AutoStartManager
             // 1. Remove do Agendador de Tarefas
             try
             {
-                var psiDel = new ProcessStartInfo("schtasks.exe", $"/delete /tn \"{TaskName}\" /f")
-                {
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    UseShellExecute = false,
-                    CreateNoWindow = true
-                };
+                var psiDel = SystemProcessHelper.CreateSystemToolStartInfo("schtasks.exe", $"/delete /tn \"{TaskName}\" /f");
                 using var pDel = Process.Start(psiDel);
                 pDel?.WaitForExit(5000);
             }
