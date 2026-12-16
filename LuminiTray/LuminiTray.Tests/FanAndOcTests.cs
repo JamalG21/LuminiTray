@@ -12,22 +12,22 @@ public class FanAndOcTests
     public void TestFanCurve_Evaluation()
     {
         var curve = new FanCurve();
-        // Curva padrão (6 pontos): (25, 20), (40, 30), (55, 45), (68, 60), (78, 80), (88, 100)
-        Assert.AreEqual(20.0, curve.Evaluate(20.0), 0.01, "Abaixo do mínimo deve retornar o menor PWM");
-        Assert.AreEqual(20.0, curve.Evaluate(25.0), 0.01, "No ponto exato P1");
-        Assert.AreEqual(30.0, curve.Evaluate(40.0), 0.01, "No ponto exato P2");
+        // Curva padrão equilibrada (6 pontos): (38, 25), (52, 32), (64, 45), (74, 62), (82, 82), (88, 100)
+        Assert.AreEqual(25.0, curve.Evaluate(20.0), 0.01, "Abaixo do mínimo deve retornar o menor PWM");
+        Assert.AreEqual(25.0, curve.Evaluate(38.0), 0.01, "No ponto exato P1");
+        Assert.AreEqual(32.0, curve.Evaluate(52.0), 0.01, "No ponto exato P2");
         Assert.AreEqual(100.0, curve.Evaluate(95.0), 0.01, "Acima do máximo deve retornar 100%");
 
-        // Ponto intermediário: entre 40°C (30%) e 55°C (45%) -> em 47.5°C deve ser 37.5%
-        double midPwm = curve.Evaluate(47.5);
-        Assert.AreEqual(37.5, midPwm, 0.5, "Interpolação linear intermediária correta");
+        // Ponto intermediário: entre 38°C (25%) e 52°C (32%) -> em 45.0°C deve ser 28.5%
+        double midPwm = curve.Evaluate(45.0);
+        Assert.AreEqual(28.5, midPwm, 0.5, "Interpolação linear intermediária correta");
 
         var quiet = FanCurve.CreateQuiet();
         Assert.IsTrue(quiet.RampDownSeconds >= 8.0, "Silencioso deve ter histerese de descida suave");
-        Assert.IsTrue(quiet.Evaluate(30) <= 25.0, "Silencioso deve operar em PWM reduzido em baixas temperaturas");
+        Assert.IsTrue(quiet.Evaluate(40) <= 25.0, "Silencioso deve operar em PWM reduzido em baixas temperaturas");
 
         var perf = FanCurve.CreatePerformance();
-        Assert.IsTrue(perf.Evaluate(85) >= 100.0, "Performance atinge 100% PWM a 85°C");
+        Assert.IsTrue(perf.Evaluate(86) >= 100.0, "Performance atinge 100% PWM a 86°C");
     }
 
     [TestMethod]

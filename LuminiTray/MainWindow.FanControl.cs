@@ -742,6 +742,20 @@ public partial class MainWindow
             FanLiveGpuTemp.Foreground = GetTempBrush(_fanControlService.LastGpuTemp);
         }
 
+        if (FanLiveGpuHotSpotTemp != null)
+        {
+            if (_fanControlService.HasGpuHotSpotSensor)
+            {
+                FanLiveGpuHotSpotTemp.Text = $"{_fanControlService.LastGpuHotSpotTemp:0.0} °C";
+                FanLiveGpuHotSpotTemp.Foreground = GetTempBrush(_fanControlService.LastGpuHotSpotTemp);
+            }
+            else
+            {
+                FanLiveGpuHotSpotTemp.Text = "—";
+                FanLiveGpuHotSpotTemp.Foreground = (Brush)FindResource("Muted");
+            }
+        }
+
         double mixedTemp = Math.Max(_fanControlService.LastCpuTemp, _fanControlService.LastGpuTemp);
         if (FanLiveMixedTemp != null)
         {
@@ -846,7 +860,7 @@ public partial class MainWindow
     private void DrawGpuCurve()
     {
         if (FanCurveCanvasGpu == null || _fanControlService == null) return;
-        DrawGenericCurve(FanCurveCanvasGpu, _fanControlService.GpuCurve, _fanControlService.LastGpuTemp, isGpu: true);
+        DrawGenericCurve(FanCurveCanvasGpu, _fanControlService.GpuCurve, _fanControlService.GetActiveGpuCurveTemp(), isGpu: true);
     }
 
     private void DrawGenericCurve(Canvas canvas, FanCurve curve, double currentTemp, bool isGpu)
@@ -1236,16 +1250,32 @@ public partial class MainWindow
         }
     }
 
+    private void ClearChannelOverrides(bool isCpu)
+    {
+        if (_fanControlService == null) return;
+        foreach (var ch in _fanControlService.Channels)
+        {
+            bool chIsCpu = ch.SourceType is FanSourceType.Motherboard or FanSourceType.Controller;
+            if (chIsCpu == isCpu)
+            {
+                ch.IsLocked100 = false;
+                ch.IsManual = false;
+            }
+        }
+    }
+
     private void FanPresetQuiet_Click(object sender, RoutedEventArgs e)
     {
         if (_fanControlService == null) return;
         SetActiveFanCpuPreset(BtnFanCpuQuiet);
+        ClearChannelOverrides(isCpu: true);
         _fanControlService.ThermalBackend.SetForceMaxCooling(false);
         var currentSource = _fanControlService.CpuCurve.TempSource;
         _fanControlService.CpuCurve = FanCurve.CreateQuiet(currentSource);
         SyncCpuCurveSliders();
         DrawCpuCurve();
         _fanControlService.Tick();
+        BuildFanCards();
         UpdateFanUi();
         SaveFanControlSettings();
     }
@@ -1254,12 +1284,14 @@ public partial class MainWindow
     {
         if (_fanControlService == null) return;
         SetActiveFanCpuPreset(BtnFanCpuBalanced);
+        ClearChannelOverrides(isCpu: true);
         _fanControlService.ThermalBackend.SetForceMaxCooling(false);
         var currentSource = _fanControlService.CpuCurve.TempSource;
         _fanControlService.CpuCurve = new FanCurve { TempSource = currentSource };
         SyncCpuCurveSliders();
         DrawCpuCurve();
         _fanControlService.Tick();
+        BuildFanCards();
         UpdateFanUi();
         SaveFanControlSettings();
     }
@@ -1268,12 +1300,14 @@ public partial class MainWindow
     {
         if (_fanControlService == null) return;
         SetActiveFanCpuPreset(BtnFanCpuPerf);
+        ClearChannelOverrides(isCpu: true);
         _fanControlService.ThermalBackend.SetForceMaxCooling(false);
         var currentSource = _fanControlService.CpuCurve.TempSource;
         _fanControlService.CpuCurve = FanCurve.CreatePerformance(currentSource);
         SyncCpuCurveSliders();
         DrawCpuCurve();
         _fanControlService.Tick();
+        BuildFanCards();
         UpdateFanUi();
         SaveFanControlSettings();
     }
@@ -1402,13 +1436,32 @@ public partial class MainWindow
         }
     }
 
+    private bool _syncingGpuSourceUi;
+
+    private void FanGpuTempSource_Checked(object sender, RoutedEventArgs e)
+    {
+        if (_syncingGpuSourceUi || sender is not RadioButton rb || _fanControlService == null) return;
+        _fanControlService.GpuCurve.TempSource = (string?)rb.Tag == "GpuHotSpot"
+            ? CurveTempSource.GpuHotSpot
+            : CurveTempSource.Gpu;
+        DrawGpuCurve();
+        _fanControlService.Tick();
+        UpdateFanUi();
+        SaveFanControlSettings();
+    }
+
     private void FanPresetGpuQuiet_Click(object sender, RoutedEventArgs e)
     {
         if (_fanControlService == null) return;
         SetActiveFanGpuPreset(BtnFanGpuQuiet);
-        _fanControlService.GpuCurve = FanCurve.CreateQuiet(CurveTempSource.Gpu);
+        ClearChannelOverrides(isCpu: false);
+        var currentSource = _fanControlService.GpuCurve.TempSource;
+        _fanControlService.GpuCurve = FanCurve.CreateGpuQuiet(currentSource);
         SyncGpuCurveSliders();
         DrawGpuCurve();
+        _fanControlService.Tick();
+        BuildFanCards();
+        UpdateFanUi();
         SaveFanControlSettings();
     }
 
@@ -1416,9 +1469,14 @@ public partial class MainWindow
     {
         if (_fanControlService == null) return;
         SetActiveFanGpuPreset(BtnFanGpuBalanced);
-        _fanControlService.GpuCurve = FanCurve.CreateGpuDefault();
+        ClearChannelOverrides(isCpu: false);
+        var currentSource = _fanControlService.GpuCurve.TempSource;
+        _fanControlService.GpuCurve = FanCurve.CreateGpuDefault(currentSource);
         SyncGpuCurveSliders();
         DrawGpuCurve();
+        _fanControlService.Tick();
+        BuildFanCards();
+        UpdateFanUi();
         SaveFanControlSettings();
     }
 
@@ -1426,9 +1484,14 @@ public partial class MainWindow
     {
         if (_fanControlService == null) return;
         SetActiveFanGpuPreset(BtnFanGpuPerf);
-        _fanControlService.GpuCurve = FanCurve.CreatePerformance(CurveTempSource.Gpu);
+        ClearChannelOverrides(isCpu: false);
+        var currentSource = _fanControlService.GpuCurve.TempSource;
+        _fanControlService.GpuCurve = FanCurve.CreateGpuPerformance(currentSource);
         SyncGpuCurveSliders();
         DrawGpuCurve();
+        _fanControlService.Tick();
+        BuildFanCards();
+        UpdateFanUi();
         SaveFanControlSettings();
     }
 
@@ -1467,6 +1530,18 @@ public partial class MainWindow
 
         if (FanGpuRampUpSlider != null) FanGpuRampUpSlider.Value = _fanControlService.GpuCurve.RampUpSeconds;
         if (FanGpuRampDownSlider != null) FanGpuRampDownSlider.Value = _fanControlService.GpuCurve.RampDownSeconds;
+
+        _syncingGpuSourceUi = true;
+        try
+        {
+            bool useHotSpot = _fanControlService.GpuCurve.TempSource == CurveTempSource.GpuHotSpot;
+            if (RbFanGpuSourceCore != null) RbFanGpuSourceCore.IsChecked = !useHotSpot;
+            if (RbFanGpuSourceHotSpot != null) RbFanGpuSourceHotSpot.IsChecked = useHotSpot;
+        }
+        finally
+        {
+            _syncingGpuSourceUi = false;
+        }
     }
 
     private void FanGpuPoint_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)

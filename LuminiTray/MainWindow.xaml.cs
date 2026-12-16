@@ -3678,13 +3678,32 @@ public partial class MainWindow : Window
         return (temps.FirstOrDefault(r => r.Name == "GPU Core") ?? temps.FirstOrDefault())?.RawValue;
     }
 
-    /// <summary>Consumo da GPU principal: NVML quando disponível, senão LibreHardwareMonitor.</summary>
+    /// <summary>Consumo da GPU principal em W: NVML direto -> NVML Power Samples -> LHM Power -> NvAPI TDP% × Power Limit.</summary>
     private float? MainGpuPower()
     {
-        if (_gpus.Count == 0) return null;
-        var g = _gpus[0];
-        if (g.NvmlHandle != IntPtr.Zero && Nvml.PowerUsageMw(g.NvmlHandle) is uint mw) return mw / 1000f;
-        return _monitor.Rows.FirstOrDefault(r => r.Hardware == g.Name && r.Type == SensorType.Power)?.RawValue;
+        if (_gpus.Count > 0)
+        {
+            var g = _gpus[0];
+            if (g.NvmlHandle != IntPtr.Zero)
+            {
+                if (Nvml.PowerUsageMw(g.NvmlHandle) is uint mw && mw > 0)
+                    return mw / 1000f;
+                if (Nvml.PowerSampleMw(g.NvmlHandle) is uint sampleMw && sampleMw > 0)
+                    return sampleMw / 1000f;
+            }
+        }
+
+        if (_monitor.GpuPower is float lhmWatts && lhmWatts > 0)
+            return lhmWatts;
+
+        if (_gpus.Count > 0 && _gpus[0].NvmlHandle != IntPtr.Zero && _monitor.GpuBoardPowerPercent is float pct && pct > 0)
+        {
+            uint? limitMw = Nvml.PowerLimitMw(_gpus[0].NvmlHandle) ?? Nvml.PowerDefaultMw(_gpus[0].NvmlHandle);
+            if (limitMw is uint lmw && lmw > 0)
+                return (lmw / 1000f) * (pct / 100f);
+        }
+
+        return null;
     }
 
     private string MainGpuPerfCap()

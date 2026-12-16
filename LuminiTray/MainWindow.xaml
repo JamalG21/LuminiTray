@@ -10109,23 +10109,55 @@
 
                   <StackPanel>
 
-                    <Grid Margin="0,0,0,4">
-
-                      <TextBlock Text="TRAVA DE P-STATE / CURVA VFP (UNDERVOLT ESTÁVEL)" Style="{StaticResource Label}" />
-
-                      <TextBlock Name="LabelGpuVfpLock" Text="2500 MHz" FontFamily="{StaticResource Mono}" FontWeight="Bold" FontSize="11" HorizontalAlignment="Right" />
-
+                    <Grid Margin="0,0,0,8">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                      </Grid.ColumnDefinitions>
+                      <TextBlock Text="UNDERVOLT GPU NVIDIA (TETO DE CLOCK / CURVA V/F)" Style="{StaticResource Label}" VerticalAlignment="Center" />
+                      <Border Grid.Column="1" Background="{DynamicResource CardSubtleBg}" BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="4" Padding="8,2">
+                        <TextBlock Name="BadgeGpuVfBackend" Text="Curva V/F (NVAPI)" Foreground="{DynamicResource Accent}" FontFamily="{StaticResource Mono}" FontSize="10" FontWeight="SemiBold" />
+                      </Border>
                     </Grid>
 
-                    <Slider Name="SliderGpuVfpLock" Minimum="1200" Maximum="3000" Value="2500" TickFrequency="25" IsSnapToTickEnabled="True" Margin="0,4,0,8" ValueChanged="SliderGpuVfpLock_ValueChanged" />
-
-                    <WrapPanel>
-
-                      <Button Style="{StaticResource OutlineButton}" Content="Travar Clock VFP" Padding="12,5" Margin="0,0,8,0" FontSize="11" Click="BtnGpuLockVfp_Click" />
-
-                      <Button Style="{StaticResource OutlineButton}" Content="Destravar (Dinâmico)" Padding="12,5" FontSize="11" Click="BtnGpuUnlockVfp_Click" />
-
+                    <WrapPanel Margin="0,0,0,10">
+                      <RadioButton Name="RadioGpuModeSimple" Content="Modo Simples (Offset + Teto MHz)" GroupName="GpuUvMode" Style="{StaticResource Chip}" IsChecked="True" Margin="0,0,8,0" Checked="RadioGpuMode_Checked" />
+                      <RadioButton Name="RadioGpuModePrecision" Content="Modo Precisão (Tensão + Clock Alvo)" GroupName="GpuUvMode" Style="{StaticResource Chip}" Checked="RadioGpuMode_Checked" />
                     </WrapPanel>
+
+                    <StackPanel Name="PanelGpuSimpleVfp">
+                      <Grid Margin="0,0,0,4">
+                        <TextBlock Text="TETO DE CLOCK VFP (IDLE PRESERVADO EM 210 MHZ)" Style="{StaticResource Label}" />
+                        <TextBlock Name="LabelGpuVfpLock" Text="2500 MHz" Foreground="{DynamicResource Fg}" FontFamily="{StaticResource Mono}" FontWeight="Bold" FontSize="11" HorizontalAlignment="Right" />
+                      </Grid>
+                      <Slider Name="SliderGpuVfpLock" Minimum="1200" Maximum="3000" Value="2500" TickFrequency="25" IsSnapToTickEnabled="True" Margin="0,4,0,8" ValueChanged="SliderGpuVfpLock_ValueChanged" />
+                      <WrapPanel>
+                        <Button Style="{StaticResource OutlineButton}" Content="Travar Clock VFP" Padding="12,5" Margin="0,0,8,0" FontSize="11" Click="BtnGpuLockVfp_Click" />
+                        <Button Style="{StaticResource OutlineButton}" Content="Destravar (Dinâmico)" Padding="12,5" FontSize="11" Click="BtnGpuUnlockVfp_Click" />
+                      </WrapPanel>
+                    </StackPanel>
+
+                    <StackPanel Name="PanelGpuPrecisionVf" Visibility="Collapsed">
+                      <Grid Margin="0,0,0,4">
+                        <TextBlock Text="TENSÃO ALVO (MV)" Style="{StaticResource Label}" />
+                        <TextBlock Name="LabelGpuTargetMv" Text="925 mV" Foreground="{DynamicResource Fg}" FontFamily="{StaticResource Mono}" FontWeight="Bold" FontSize="11" HorizontalAlignment="Right" />
+                      </Grid>
+                      <Slider Name="SliderGpuTargetMv" Minimum="750" Maximum="1100" Value="925" TickFrequency="5" IsSnapToTickEnabled="True" Margin="0,2,0,8" ValueChanged="SliderGpuTargetMv_ValueChanged" />
+
+                      <Grid Margin="0,0,0,4">
+                        <TextBlock Text="CLOCK ALVO (MHZ)" Style="{StaticResource Label}" />
+                        <TextBlock Name="LabelGpuTargetMhz" Text="2595 MHz" Foreground="{DynamicResource Fg}" FontFamily="{StaticResource Mono}" FontWeight="Bold" FontSize="11" HorizontalAlignment="Right" />
+                      </Grid>
+                      <Slider Name="SliderGpuTargetMhz" Minimum="1800" Maximum="3000" Value="2595" TickFrequency="15" IsSnapToTickEnabled="True" Margin="0,2,0,8" ValueChanged="SliderGpuTargetMhz_ValueChanged" />
+
+                      <WrapPanel Margin="0,2,0,6">
+                        <Button Style="{StaticResource PrimaryButton}" Content="Aplicar Undervolt Precisão" Padding="14,6" Margin="0,0,8,4" FontSize="11" Click="BtnGpuApplyPrecisionVf_Click" />
+                        <Button Style="{StaticResource OutlineButton}" Content="Calibrar Referência" Padding="12,6" Margin="0,0,8,4" FontSize="11" Click="BtnGpuCalibrateVf_Click" />
+                        <Button Style="{StaticResource OutlineButton}" Content="Verificar Estabilidade (TDR)" Padding="12,6" Margin="0,0,0,4" FontSize="11" Click="BtnGpuCheckVfStability_Click" />
+                      </WrapPanel>
+
+                      <TextBlock Name="TextGpuVfReadback" Text="Ponto efetivo: aguarde aplicação ou calibre a curva de referência." Foreground="{DynamicResource Muted}" FontFamily="{StaticResource Mono}" FontSize="11" TextWrapping="Wrap" />
+                    </StackPanel>
 
                   </StackPanel>
 
@@ -15116,6 +15148,10 @@
 
                     <TextBlock Name="FanLiveGpuTemp" Text="40.0 °C" FontFamily="{StaticResource Mono}" FontWeight="Bold" FontSize="15" Foreground="{DynamicResource Accent}" />
 
+                    <TextBlock Text="   ·   Hot Spot: " Foreground="{DynamicResource Muted}" FontSize="12" Margin="6,0,0,0" />
+
+                    <TextBlock Name="FanLiveGpuHotSpotTemp" Text="—" FontFamily="{StaticResource Mono}" FontWeight="Bold" FontSize="15" Foreground="{DynamicResource Muted}" />
+
                   </StackPanel>
 
                   <WrapPanel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center">
@@ -15343,6 +15379,12 @@
                         </StackPanel>
 
                       </Grid>
+
+                      <TextBlock Text="FONTE DE TEMPERATURA DA CURVA (GPU)" Style="{StaticResource Label}" Margin="0,0,0,6" />
+                      <WrapPanel Margin="0,0,0,16">
+                        <RadioButton Name="RbFanGpuSourceCore" GroupName="FanGpuTempSource" Content="Temperatura GPU (Core)" Tag="Gpu" IsChecked="True" Style="{StaticResource Chip}" Margin="0,0,8,0" Checked="FanGpuTempSource_Checked" />
+                        <RadioButton Name="RbFanGpuSourceHotSpot" GroupName="FanGpuTempSource" Content="GPU Hot Spot" Tag="GpuHotSpot" Style="{StaticResource Chip}" Checked="FanGpuTempSource_Checked" />
+                      </WrapPanel>
 
                       <TextBlock Text="HISTERESE &amp; TEMPO DE RESPOSTA GPU" Style="{StaticResource Label}" Margin="0,0,0,6" />
 

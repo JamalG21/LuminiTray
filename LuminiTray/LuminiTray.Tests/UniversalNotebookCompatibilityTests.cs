@@ -41,7 +41,7 @@ public class UniversalNotebookCompatibilityTests
         Assert.AreEqual(70u, maxQ);
 
         var balanced = new FanCurve();
-        var (_, maxB, boostB, _, _) = NotebookThermalBackend.ComputeExtendedThermalTarget(55.0, balanced, forceMax: false);
+        var (_, maxB, boostB, _, _) = NotebookThermalBackend.ComputeExtendedThermalTarget(64.0, balanced, forceMax: false);
         Assert.AreEqual(3u, boostB); // Boost Eficiente
         Assert.AreEqual(85u, maxB);
 

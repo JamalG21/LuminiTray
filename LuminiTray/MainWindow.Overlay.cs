@@ -132,9 +132,32 @@ public partial class MainWindow
 
     // ------------------------------------------------------------------ leitura dos sensores
 
-    private SensorRow? GpuRow(SensorType type, string name, bool startsWith = false) =>
-        _gpus.Count == 0 ? null : _monitor.Rows.FirstOrDefault(r => r.Hardware == _gpus[0].Name && r.Type == type &&
-                                                                   (startsWith ? r.Name.StartsWith(name) : r.Name == name) && r.RawValue != null);
+    private SensorRow? GpuRow(SensorType type, string name, bool startsWith = false)
+    {
+        if (_gpus.Count > 0)
+        {
+            string target = _gpus[0].Name;
+            var exact = _monitor.Rows.FirstOrDefault(r =>
+                r.Type == type && r.RawValue != null &&
+                (r.Hardware.Equals(target, StringComparison.OrdinalIgnoreCase) ||
+                 r.Hardware.Contains(target, StringComparison.OrdinalIgnoreCase) ||
+                 target.Contains(r.Hardware, StringComparison.OrdinalIgnoreCase)) &&
+                (startsWith ? r.Name.StartsWith(name, StringComparison.OrdinalIgnoreCase)
+                            : r.Name.Equals(name, StringComparison.OrdinalIgnoreCase)));
+            if (exact != null) return exact;
+        }
+
+        return _monitor.Rows.FirstOrDefault(r =>
+            r.HardwareType is HardwareType.GpuNvidia or HardwareType.GpuAmd or HardwareType.GpuIntel &&
+            r.Type == type && r.RawValue != null &&
+            (startsWith ? r.Name.StartsWith(name, StringComparison.OrdinalIgnoreCase)
+                        : r.Name.Equals(name, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    private float? MainGpuVoltage() =>
+        _monitor.GpuCoreVoltage
+        ?? GpuRow(SensorType.Voltage, "GPU Core Voltage")?.RawValue
+        ?? GpuRow(SensorType.Voltage, "GPU Core")?.RawValue;
 
     private uint? MainGpuClock(int nvmlType, string lhmName)
     {
@@ -201,7 +224,7 @@ public partial class MainWindow
         }
         if (show.Contains("gpu_clock")) gpu.Add((OverlayMetrics.FormatClock(MainGpuClock(Nvml.ClockGraphics, "GPU Core"), clockUnit, defaultGHz: false), OverlayDefaultBrush));
         if (show.Contains("gpu_power")) gpu.Add((MainGpuPower() is float w ? $"{w:0} W" : "— W", OverlayDefaultBrush));
-        if (show.Contains("gpu_volt")) gpu.Add((GpuRow(SensorType.Voltage, "GPU Core")?.RawValue is float v ? $"{v:0.000} V" : "— V", OverlayDefaultBrush));
+        if (show.Contains("gpu_volt")) gpu.Add((MainGpuVoltage() is float v ? $"{v:0.000} V" : "— V", OverlayDefaultBrush));
         if (show.Contains("gpu_fan"))
             gpu.Add((GpuRow(SensorType.Fan, "GPU Fan", true)?.RawValue is float rpm && rpm > 0 ? $"{rpm:0} RPM"
                   : GpuRow(SensorType.Control, "GPU Fan", true)?.RawValue is float pct ? $"fan {pct:0}%" : "fan —", OverlayDefaultBrush));

@@ -650,6 +650,157 @@ public sealed class SensorMonitor : IDisposable
         }
     }
 
+    /// <summary>Temperatura Hot Spot da GPU principal (quando exposta pelo driver/sensor), ou null se indisponível.</summary>
+    public float? GpuHotSpotTemperature
+    {
+        get
+        {
+            SensorRow? best = null;
+            int bestPrio = -1;
+            foreach (var r in Rows)
+            {
+                if (r.Type != SensorType.Temperature || r.RawValue is not (> 0 and < 140)) continue;
+                if (r.HardwareType is not (HardwareType.GpuNvidia or HardwareType.GpuAmd or HardwareType.GpuIntel)) continue;
+                if (!r.Name.Contains("Hot Spot", StringComparison.OrdinalIgnoreCase) &&
+                    !r.Name.Contains("Hotspot", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                int prio = r.HardwareType switch
+                {
+                    HardwareType.GpuNvidia => 100,
+                    HardwareType.GpuAmd => 90,
+                    HardwareType.GpuIntel => 80,
+                    _ => 10
+                };
+                if (!string.IsNullOrWhiteSpace(PrimaryGpuName) &&
+                    (r.Hardware.Equals(PrimaryGpuName, StringComparison.OrdinalIgnoreCase) ||
+                     r.Hardware.Contains(PrimaryGpuName, StringComparison.OrdinalIgnoreCase) ||
+                     PrimaryGpuName.Contains(r.Hardware, StringComparison.OrdinalIgnoreCase)))
+                {
+                    prio += 200;
+                }
+
+                if (prio > bestPrio)
+                {
+                    bestPrio = prio;
+                    best = r;
+                }
+            }
+            return best?.RawValue;
+        }
+    }
+
+    public static int GetGpuPowerPriority(string sensorName)
+    {
+        if (sensorName.Contains("12VHPWR", StringComparison.OrdinalIgnoreCase))
+            return sensorName.Contains("Pin", StringComparison.OrdinalIgnoreCase) ? 5 : 60;
+        if (sensorName.Equals("GPU Package", StringComparison.OrdinalIgnoreCase)) return 100;
+        if (sensorName.Equals("GPU Board Power", StringComparison.OrdinalIgnoreCase)) return 95;
+        if (sensorName.Equals("GPU Power", StringComparison.OrdinalIgnoreCase)) return 90;
+        if (sensorName.Equals("GPU Core", StringComparison.OrdinalIgnoreCase)) return 80;
+        return 40;
+    }
+
+    public static int GetGpuVoltagePriority(string sensorName)
+    {
+        if (sensorName.Contains("12VHPWR", StringComparison.OrdinalIgnoreCase) ||
+            sensorName.Contains("PCIe", StringComparison.OrdinalIgnoreCase) ||
+            sensorName.Contains("Memory", StringComparison.OrdinalIgnoreCase) ||
+            sensorName.Contains("Memória", StringComparison.OrdinalIgnoreCase))
+            return -1;
+        if (sensorName.Equals("GPU Core Voltage", StringComparison.OrdinalIgnoreCase)) return 100;
+        if (sensorName.Equals("GPU Core", StringComparison.OrdinalIgnoreCase)) return 95;
+        if (sensorName.Equals("GPU Voltage", StringComparison.OrdinalIgnoreCase)) return 85;
+        if (sensorName.Contains("Core", StringComparison.OrdinalIgnoreCase) ||
+            sensorName.Contains("Volt", StringComparison.OrdinalIgnoreCase))
+            return 50;
+        return 20;
+    }
+
+    private int GetPrimaryGpuHardwareScore(SensorRow r)
+    {
+        if (r.HardwareType is not (HardwareType.GpuNvidia or HardwareType.GpuAmd or HardwareType.GpuIntel))
+            return -1;
+
+        int score = r.HardwareType switch
+        {
+            HardwareType.GpuNvidia => 100,
+            HardwareType.GpuAmd => 90,
+            HardwareType.GpuIntel => 80,
+            _ => 10
+        };
+        if (!string.IsNullOrWhiteSpace(PrimaryGpuName) &&
+            (r.Hardware.Equals(PrimaryGpuName, StringComparison.OrdinalIgnoreCase) ||
+             r.Hardware.Contains(PrimaryGpuName, StringComparison.OrdinalIgnoreCase) ||
+             PrimaryGpuName.Contains(r.Hardware, StringComparison.OrdinalIgnoreCase)))
+        {
+            score += 200;
+        }
+        return score;
+    }
+
+    /// <summary>Consumo da GPU principal em W via LibreHardwareMonitor.</summary>
+    public float? GpuPower
+    {
+        get
+        {
+            SensorRow? best = null;
+            int bestPrio = -1;
+            foreach (var r in Rows)
+            {
+                if (r.Type != SensorType.Power || r.RawValue is not > 0) continue;
+                int hwScore = GetPrimaryGpuHardwareScore(r);
+                if (hwScore < 0) continue;
+                int prio = hwScore + GetGpuPowerPriority(r.Name);
+                if (prio > bestPrio) { bestPrio = prio; best = r; }
+            }
+            return best?.RawValue;
+        }
+    }
+
+    /// <summary>Percentual de TDP/Board Power da GPU principal (NVAPI Load Topology), usado como fallback para calcular W.</summary>
+    public float? GpuBoardPowerPercent
+    {
+        get
+        {
+            SensorRow? best = null;
+            int bestPrio = -1;
+            foreach (var r in Rows)
+            {
+                if (r.Type != SensorType.Load || r.RawValue is not > 0) continue;
+                if (!r.Name.Equals("GPU Board Power", StringComparison.OrdinalIgnoreCase) &&
+                    !r.Name.Equals("GPU Power", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                int hwScore = GetPrimaryGpuHardwareScore(r);
+                if (hwScore < 0) continue;
+                int prio = hwScore + (r.Name.Equals("GPU Board Power", StringComparison.OrdinalIgnoreCase) ? 20 : 10);
+                if (prio > bestPrio) { bestPrio = prio; best = r; }
+            }
+            return best?.RawValue;
+        }
+    }
+
+    /// <summary>Tensão de núcleo da GPU principal (V), compatível com LHM 0.9.6 ("GPU Core Voltage") e legados ("GPU Core").</summary>
+    public float? GpuCoreVoltage
+    {
+        get
+        {
+            SensorRow? best = null;
+            int bestPrio = -1;
+            foreach (var r in Rows)
+            {
+                if (r.Type != SensorType.Voltage || r.RawValue is not > 0) continue;
+                int hwScore = GetPrimaryGpuHardwareScore(r);
+                if (hwScore < 0) continue;
+                int vp = GetGpuVoltagePriority(r.Name);
+                if (vp < 0) continue;
+                int prio = hwScore + vp;
+                if (prio > bestPrio) { bestPrio = prio; best = r; }
+            }
+            return best?.RawValue;
+        }
+    }
+
     /// <summary>Recalcula o sensor de GPU principal quando a GPU selecionada muda.</summary>
     public void InvalidateGpuCache(string? primaryGpuName)
     {

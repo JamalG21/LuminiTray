@@ -4,7 +4,7 @@ using System.Text;
 namespace LuminiTray;
 
 /// <summary>P/Invoke mínimo da NVML (nvml.dll, instalada junto com o driver NVIDIA).</summary>
-internal static class Nvml
+public static class Nvml
 {
     private const string Dll = "nvml.dll";
 
@@ -21,7 +21,43 @@ internal static class Nvml
     public struct Memory { public ulong Total, Free, Used; } // mesmo layout de nvmlBAR1Memory_t
     public struct Utilization { public uint Gpu, Memory; }
 
+    [StructLayout(LayoutKind.Explicit, Size = 8)]
+    public struct NvmlValue
+    {
+        [FieldOffset(0)] public double DoubleVal;
+        [FieldOffset(0)] public uint UintVal;
+        [FieldOffset(0)] public ulong UlongVal;
+        [FieldOffset(0)] public long LongVal;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct NvmlSample
+    {
+        public ulong TimeStamp;
+        public NvmlValue SampleValue;
+    }
+
     public const int ClockGraphics = 0, ClockSm = 1, ClockMem = 2, ClockVideo = 3;
+    public const int PState0 = 0;
+    public const int TempThresholdAcoustic = 3;
+    private const int SamplingTotalPower = 0;
+
+    /// <summary>
+    /// Struct nvmlClockOffset_v1_t (NVML 555+ / Ada Lovelace / Blackwell).
+    /// Tamanho: 24 bytes; Version = 24 | (1 &lt;&lt; 24) = 0x01000018.
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ClockOffsetV1
+    {
+        public uint Version;
+        public int Type;
+        public int Pstate;
+        public int ClockOffsetMhz;
+        public int MinClockOffsetMhz;
+        public int MaxClockOffsetMhz;
+
+        public const uint Version1 = 24u | (1u << 24);
+    }
 
     [DllImport(Dll, EntryPoint = "nvmlInit_v2")] private static extern int nvmlInit();
     [DllImport(Dll, EntryPoint = "nvmlDeviceGetCount_v2")] private static extern int nvmlDeviceGetCount(out uint count);
@@ -45,6 +81,7 @@ internal static class Nvml
     [DllImport(Dll)] private static extern int nvmlDeviceGetEnforcedPowerLimit(IntPtr device, out uint mw);
     [DllImport(Dll)] private static extern int nvmlDeviceGetPowerManagementLimitConstraints(IntPtr device, out uint minMw, out uint maxMw);
     [DllImport(Dll)] private static extern int nvmlDeviceGetPowerUsage(IntPtr device, out uint mw);
+    [DllImport(Dll)] private static extern int nvmlDeviceGetSamples(IntPtr device, int type, ulong lastSeenTimeStamp, out int sampleValType, ref uint sampleCount, [Out] NvmlSample[]? samples);
     [DllImport(Dll)] private static extern int nvmlDeviceGetPerformanceState(IntPtr device, out int pstate);
     [DllImport(Dll)] private static extern int nvmlDeviceGetCurrentClocksThrottleReasons(IntPtr device, out ulong reasons);
     [DllImport(Dll)] private static extern int nvmlDeviceGetEncoderUtilization(IntPtr device, out uint util, out uint periodUs);
@@ -53,6 +90,14 @@ internal static class Nvml
     [DllImport(Dll)] private static extern int nvmlDeviceSetPowerManagementLimit(IntPtr device, uint mw);
     [DllImport(Dll)] private static extern int nvmlDeviceSetGpuLockedClocks(IntPtr device, uint minMhz, uint maxMhz);
     [DllImport(Dll)] private static extern int nvmlDeviceResetGpuLockedClocks(IntPtr device);
+    [DllImport(Dll)] private static extern int nvmlDeviceGetClockOffsets(IntPtr device, ref ClockOffsetV1 info);
+    [DllImport(Dll)] private static extern int nvmlDeviceSetClockOffsets(IntPtr device, ref ClockOffsetV1 info);
+    [DllImport(Dll)] private static extern int nvmlDeviceGetGpcClkVfOffset(IntPtr device, out int offsetMhz);
+    [DllImport(Dll)] private static extern int nvmlDeviceSetGpcClkVfOffset(IntPtr device, int offsetMhz);
+    [DllImport(Dll)] private static extern int nvmlDeviceGetMemClkVfOffset(IntPtr device, out int offsetMhz);
+    [DllImport(Dll)] private static extern int nvmlDeviceSetMemClkVfOffset(IntPtr device, int offsetMhz);
+    [DllImport(Dll)] private static extern int nvmlDeviceGetTemperatureThreshold(IntPtr device, int thresholdType, out uint tempC);
+    [DllImport(Dll)] private static extern int nvmlDeviceSetTemperatureThreshold(IntPtr device, int thresholdType, ref int tempC);
 
     private static bool? _ok;
 
@@ -89,6 +134,67 @@ internal static class Nvml
     public static int SetPowerLimitMw(IntPtr h, uint mw) => Raw(() => nvmlDeviceSetPowerManagementLimit(h, mw));
     public static int LockGpuClocks(IntPtr h, uint min, uint max) => Raw(() => nvmlDeviceSetGpuLockedClocks(h, min, max));
     public static int ResetGpuClocks(IntPtr h) => Raw(() => nvmlDeviceResetGpuLockedClocks(h));
+
+    public static (int OffsetMhz, int MinMhz, int MaxMhz)? GetClockOffset(IntPtr h, int clockType, int pstate = PState0)
+    {
+        var info = new ClockOffsetV1
+        {
+            Version = ClockOffsetV1.Version1,
+            Type = clockType,
+            Pstate = pstate
+        };
+        if (Call(() => nvmlDeviceGetClockOffsets(h, ref info)))
+            return (info.ClockOffsetMhz, info.MinClockOffsetMhz, info.MaxClockOffsetMhz);
+
+        if (clockType == ClockGraphics)
+        {
+            int v = 0;
+            if (Call(() => nvmlDeviceGetGpcClkVfOffset(h, out v)))
+                return (v, -500, 1000);
+        }
+        else if (clockType == ClockMem)
+        {
+            int v = 0;
+            if (Call(() => nvmlDeviceGetMemClkVfOffset(h, out v)))
+                return (v, -1000, 2000);
+        }
+        return null;
+    }
+
+    public static int SetClockOffset(IntPtr h, int clockType, int offsetMhz, int pstate = PState0)
+    {
+        var info = new ClockOffsetV1
+        {
+            Version = ClockOffsetV1.Version1,
+            Type = clockType,
+            Pstate = pstate,
+            ClockOffsetMhz = offsetMhz
+        };
+        int rc = Raw(() => nvmlDeviceSetClockOffsets(h, ref info));
+        if (rc == 0) return 0;
+
+        // Fallback para drivers 530-550 ou GPUs que só aceitam VfOffset legado
+        if (rc == 3)
+        {
+            if (clockType == ClockGraphics)
+                return Raw(() => nvmlDeviceSetGpcClkVfOffset(h, offsetMhz));
+            if (clockType == ClockMem)
+                return Raw(() => nvmlDeviceSetMemClkVfOffset(h, offsetMhz));
+        }
+        return rc;
+    }
+
+    public static uint? GetTemperatureThreshold(IntPtr h, int thresholdType = TempThresholdAcoustic)
+    {
+        uint v = 0;
+        return Call(() => nvmlDeviceGetTemperatureThreshold(h, thresholdType, out v)) ? v : null;
+    }
+
+    public static int SetTemperatureThreshold(IntPtr h, int tempC, int thresholdType = TempThresholdAcoustic)
+    {
+        int t = tempC;
+        return Raw(() => nvmlDeviceSetTemperatureThreshold(h, thresholdType, ref t));
+    }
 
     private static int Raw(Func<int> f)
     {
@@ -141,6 +247,54 @@ internal static class Nvml
     public static uint? PowerDefaultMw(IntPtr h) => U(h, nvmlDeviceGetPowerManagementDefaultLimit);
     public static uint? PowerLimitMw(IntPtr h) => U(h, nvmlDeviceGetEnforcedPowerLimit);
     public static uint? PowerUsageMw(IntPtr h) => U(h, nvmlDeviceGetPowerUsage);
+
+    /// <summary>
+    /// Fallback para placas/drivers onde nvmlDeviceGetPowerUsage retorna N/A (ex.: RTX 4060 / Driver 621.40):
+    /// lê a amostra mais recente de energia via nvmlDeviceGetSamples (NVML_TOTAL_POWER_SAMPLES).
+    /// </summary>
+    public static uint? PowerSampleMw(IntPtr h)
+    {
+        try
+        {
+            uint count = 0;
+            int valType = 0;
+            if (!Call(() => nvmlDeviceGetSamples(h, SamplingTotalPower, 0, out valType, ref count, null)) || count == 0)
+                return null;
+
+            uint allocCount = Math.Min(count, 256u);
+            var samples = new NvmlSample[allocCount];
+            if (!Call(() => nvmlDeviceGetSamples(h, SamplingTotalPower, 0, out valType, ref allocCount, samples)) || allocCount == 0)
+                return null;
+
+            ulong bestTs = 0;
+            uint bestMw = 0;
+            int n = (int)Math.Min(allocCount, (uint)samples.Length);
+            for (int i = 0; i < n; i++)
+            {
+                var s = samples[i];
+                uint mw = valType switch
+                {
+                    0 => s.SampleValue.DoubleVal > 0 && !double.IsNaN(s.SampleValue.DoubleVal)
+                        ? (uint)Math.Min(uint.MaxValue, Math.Round(s.SampleValue.DoubleVal))
+                        : 0u,
+                    1 => s.SampleValue.UintVal,
+                    2 or 3 => (uint)Math.Min(uint.MaxValue, s.SampleValue.UlongVal),
+                    4 => s.SampleValue.LongVal > 0 ? (uint)Math.Min(uint.MaxValue, s.SampleValue.LongVal) : 0u,
+                    _ => 0u
+                };
+                if (mw > 0 && s.TimeStamp >= bestTs)
+                {
+                    bestTs = s.TimeStamp;
+                    bestMw = mw;
+                }
+            }
+            return bestMw > 0 ? bestMw : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
 
     public static uint? MaxClock(IntPtr h, int type) { uint v = 0; return Call(() => nvmlDeviceGetMaxClockInfo(h, type, out v)) ? v : null; }
     public static uint? Clock(IntPtr h, int type) { uint v = 0; return Call(() => nvmlDeviceGetClockInfo(h, type, out v)) ? v : null; }

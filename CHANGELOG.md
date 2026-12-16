@@ -3,6 +3,48 @@
 Todas as alterações notáveis deste projeto serão documentadas neste arquivo.
 O formato é baseado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.0.0/), e este projeto adere ao [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [0.40.0] - 2026-12-11
+
+### 🚀 Adicionado & Aprimorado
+- **Modo Precisão — Curva V/F NVIDIA via NVAPI Direta (`NvApiVfCurve`, `VfCurvePlanner`, `NvidiaGpuController` & `MainWindow.Oc`):**
+  - Criado módulo P/Invoke direto em `nvapi64.dll` (`nvapi_QueryInterface`) para leitura e gravação da curva V/F (`ClockBoostMask` 6188B, `VFPCurve` 7208B e `ClockBoostTable` 9248B), com pareamento por `PciBusId` e persistência da curva stock calibrada em `%LocalAppData%\LuminiTray\vf_reference.json` (limpeza anti-empilhamento).
+  - Implementado `VfCurvePlanner` com cálculo em 3 faixas: **Idle (`< 750 mV`)** preservado em stock, **Rampa de subida** deslocada pelo `deltaPivot` (com *Sanity Clamp* de `-500` a `+300 MHz`) e **Teto achatado** (`targetMhz - 15 MHz`) acima do pivô.
+  - Adicionado fluxo híbrido `ApplyTargetUndervolt(targetMv, targetMhz)` com **readback real** do degrau aplicado e **fallback automático** para `NVML_VFP_LOCK_FALLBACK` em caso de erro da NVAPI, além de `ResetAll()` zerando NVAPI e NVML.
+  - Adicionado na aba **LUMINI OC** seletor **Modo Simples (NVML)** vs **Modo Precisão (Tensão + Clock Alvo)**, botão **Calibrar Referência** (com aviso de temperatura `> 55 °C` / uso `> 15%`), badge do backend ativo e botão **Verificar Estabilidade (TDR)** integrado ao `OcCheck` (`nvlddmkm` 13/153 e `Display` 4101).
+
+## [0.39.2] - 2026-12-11
+
+### 🛠️ Correções
+- **Overclock e Undervolt de GPUs NVIDIA RTX 40/50 (`Nvml`, `NvidiaGpuController` & `MainWindow.Oc`):**
+  - Substituído o caminho principal de Core/VRAM Clock Offset do legado `NvAPIWrapper` (`PerformanceStates20`, que falhava silenciosamente na série RTX 40/Driver 555+) pela API nativa **`nvmlDeviceSetClockOffsets` / `nvmlDeviceGetClockOffsets` (`nvmlClockOffset_v1`)**, com fallback para `VfOffset` e `NvAPI` em drivers antigos.
+  - Implementada aplicação real do **Limite de Temperatura (`TempLimitC`)** via `nvmlDeviceSetTemperatureThreshold` (`Acoustic`), antes apenas armazenado em memória sem envio ao driver.
+  - Corrigida a trava de undervolt (`SetVfpLock`): agora aplica teto de clock com mínimo em **210 MHz** (`LockGpuClocks(210, targetMhz)`), preservando o downclock em idle na área de trabalho em vez de travar `min == max`.
+  - Sincronizados os sliders iniciais da aba **LUMINI OC** com os limites reais da VBIOS/driver (Power Limit %, Temp Limit e offsets atuais) e corrigido o feedback visual dos botões para exigir Administrador e reportar erros reais do driver em vez de simular sucesso.
+
+## [0.39.1] - 2026-12-06
+
+### 🛠️ Correções
+- **Consumo (W) e Voltagem (V) da GPU na Overlay (`Nvml`, `SensorMonitor` & `MainWindow.Overlay`):**
+  - Adicionado suporte a **`nvmlDeviceGetSamples` (`NVML_TOTAL_POWER_SAMPLES`)** em `Nvml.PowerSampleMw()` e cadeia multi-fallback em `MainGpuPower()` (NVML direto → NVML Power Samples → `LibreHardwareMonitor` `SensorType.Power` → cálculo por % TDP × Power Limit), corrigindo a exibição `— W` em GPUs/drivers NVIDIA onde `nvmlDeviceGetPowerUsage` retorna `N/A` (como RTX 4060 / Driver 621.40).
+  - Corrigida a leitura da voltagem da placa (`— V` → `0.xxx V`): `MainGpuVoltage()` agora reconhece `"GPU Core Voltage"` (nome padrão do `LibreHardwareMonitorLib 0.9.6`) além de `"GPU Core"` e variantes, ignorando conectores auxiliares (`12VHPWR Pin`).
+
+## [0.39.0] - 2026-12-06
+
+### 🚀 Adicionado & Aprimorado
+- **Fonte de Temperatura da Curva de GPU (Core vs Hot Spot):**
+  - Adicionada na aba **Ventoinha da Placa de Vídeo (GPU)** a opção **`Temperatura GPU (Core)`** / **`GPU Hot Spot`** (`CurveTempSource.GpuHotSpot`) para que o usuário escolha se a curva da placa de vídeo acompanha a temperatura média do núcleo ou o ponto mais quente (*Hot Spot*) do silício, com leitura ao vivo de ambos no painel superior.
+
+## [0.38.1] - 2026-12-06
+
+### 🛠️ Correções
+- **Correção Crítica — Fans da GPU em 100% mesmo fria (`FanControlService` & `MainWindow.FanControl`):**
+  - Eliminado o envio de comandos `Manual(0%–29%)` para placas NVIDIA RTX 30/40/50 (que possuem piso mínimo de VBIOS em 30% e entravam em fail-safe de 100% RPM). Quando a curva solicita Zero RPM (`<= 5%`), o controlador agora devolve o cooler ao modo **`Auto` (`SetDefault`)** com histerese segura na zona morta (`6%–29%`).
+  - Passou a utilizar o `SensorType.Control` do `LibreHardwareMonitorLib` como backend primário para GPUs NVIDIA (com fallback para `NvAPIWrapper`) e sincronização real do `CurrentPwm` durante o `Tick()`.
+  - Corrigido bug nos presets **Silencioso**, **Equilibrado** e **Desempenho** (CPU e GPU), que antes não limpavam `IsLocked100` e `IsManual` ao trocar de perfil, mantendo o cooler preso em 100%.
+- **Ajuste e Recalibração das Curvas Padrão (CPU e GPU Dedicadas):**
+  - **CPU (Silencioso, Equilibrado, Desempenho):** adicionados platôs suaves entre `38–55 °C` e rampas anti-spike ajustadas (`6s/12s`, `4s/9s`, `2.5s/7s`), reduzindo oscilação constante (*revving*) em CPUs modernas como Ryzen X3D.
+  - **GPU (Curvas Próprias):** criados perfis dedicados `CreateGpuQuiet()`, `CreateGpuDefault()` e `CreateGpuPerformance()` respeitando o Zero RPM nativo e o mínimo seguro do VBIOS (`30%+`).
+
 ## [0.38.0] - 2026-12-05
 
 ### 🚀 Adicionado & Aprimorado

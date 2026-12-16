@@ -150,6 +150,37 @@ public partial class MainWindow
         if (PanelAmdSppt != null)
             PanelAmdSppt.Visibility = _gpuController.Vendor == LuminiTray.GpuVendor.Amd ? Visibility.Visible : Visibility.Collapsed;
 
+        // Sincroniza sliders da GPU NVIDIA com os limites reais da VBIOS/driver
+        if (_gpuController is NvidiaGpuController nvCtrl)
+        {
+            if (SliderGpuPowerPercent != null)
+            {
+                SliderGpuPowerPercent.Minimum = nvCtrl.PowerMinPercent;
+                SliderGpuPowerPercent.Maximum = nvCtrl.PowerMaxPercent;
+                SliderGpuPowerPercent.Value = Math.Clamp(nvCtrl.PowerLimitPercent, nvCtrl.PowerMinPercent, nvCtrl.PowerMaxPercent);
+            }
+            if (SliderGpuTempLimit != null)
+            {
+                SliderGpuTempLimit.Value = Math.Clamp(nvCtrl.TempLimitC, SliderGpuTempLimit.Minimum, SliderGpuTempLimit.Maximum);
+            }
+            if (SliderGpuCoreOffset != null)
+            {
+                SliderGpuCoreOffset.Value = Math.Clamp(nvCtrl.CoreOffsetMhz, SliderGpuCoreOffset.Minimum, SliderGpuCoreOffset.Maximum);
+            }
+            if (SliderGpuMemOffset != null)
+            {
+                SliderGpuMemOffset.Value = Math.Clamp(nvCtrl.MemoryOffsetMhz, SliderGpuMemOffset.Minimum, SliderGpuMemOffset.Maximum);
+            }
+            if (BadgeGpuVfBackend != null)
+            {
+                BadgeGpuVfBackend.Text = nvCtrl.IsVfCurveAvailable ? "Curva V/F (NVAPI)" : "Trava de Clock (NVML)";
+            }
+            if (TextGpuVfReadback != null && nvCtrl.ReferenceCurve != null)
+            {
+                TextGpuVfReadback.Text = $"Referência calibrada ({nvCtrl.ReferenceCurve.Points.Count} pontos · {nvCtrl.ReferenceCurve.CapturedTempC} °C).";
+            }
+        }
+
         // Configuração legada / NVML
         nint ocGpu = OcGpu;
         if (OcGpuTitle != null)
@@ -464,65 +495,213 @@ public partial class MainWindow
         if (LabelGpuVfpLock != null) LabelGpuVfpLock.Text = $"{e.NewValue:0} MHz";
     }
 
+    private void RadioGpuMode_Checked(object sender, RoutedEventArgs e)
+    {
+        if (PanelGpuSimpleVfp == null || PanelGpuPrecisionVf == null) return;
+        bool precision = RadioGpuModePrecision?.IsChecked == true;
+        PanelGpuSimpleVfp.Visibility = precision ? Visibility.Collapsed : Visibility.Visible;
+        PanelGpuPrecisionVf.Visibility = precision ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void SliderGpuTargetMv_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (LabelGpuTargetMv != null) LabelGpuTargetMv.Text = $"{e.NewValue:0} mV";
+    }
+
+    private void SliderGpuTargetMhz_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (LabelGpuTargetMhz != null) LabelGpuTargetMhz.Text = $"{e.NewValue:0} MHz";
+    }
+
+    private void BtnGpuCalibrateVf_Click(object sender, RoutedEventArgs e)
+    {
+        if (_gpuController is not NvidiaGpuController nvCtrl || !RequireAdmin()) return;
+
+        int tempC = (int)Math.Round(_monitor.GpuTemperature ?? 0);
+        double loadPct = (OcGpu != IntPtr.Zero ? Nvml.Util(OcGpu)?.Gpu : null) ?? 0;
+
+        if (tempC > 55 || loadPct > 15)
+        {
+            if (TextGpuVfReadback != null)
+            {
+                TextGpuVfReadback.Text = $"Aviso: GPU a {tempC} °C / {loadPct:0}% de uso. Para calibração precisa, aguarde ficar <= 55 °C e <= 15% em repouso.";
+                TextGpuVfReadback.Foreground = (Brush)FindResource("Muted");
+            }
+            return;
+        }
+
+        var refData = nvCtrl.CaptureReferenceCurve(tempC);
+        if (TextGpuVfReadback != null)
+        {
+            if (refData != null)
+            {
+                TextGpuVfReadback.Text = $"Referência calibrada com sucesso: {refData.Points.Count} pontos capturados a {tempC} °C.";
+                TextGpuVfReadback.Foreground = (Brush)FindResource("Accent");
+            }
+            else
+            {
+                TextGpuVfReadback.Text = $"Falha ao calibrar referência: {nvCtrl.LastError ?? "NVAPI indisponível"}.";
+                TextGpuVfReadback.Foreground = (Brush)FindResource("Muted");
+            }
+        }
+    }
+
+    private void BtnGpuApplyPrecisionVf_Click(object sender, RoutedEventArgs e)
+    {
+        if (_gpuController is not NvidiaGpuController nvCtrl || !RequireAdmin()) return;
+
+        int targetMv = (int)(SliderGpuTargetMv?.Value ?? 925);
+        int targetMhz = (int)(SliderGpuTargetMhz?.Value ?? 2595);
+        int tempC = (int)Math.Round(_monitor.GpuTemperature ?? 0);
+
+        var res = nvCtrl.ApplyTargetUndervolt(targetMv, targetMhz, tempC);
+
+        if (BadgeGpuVfBackend != null)
+            BadgeGpuVfBackend.Text = res.BackendUsed == NvidiaGpuController.BackendNvApiVfCurve
+                ? "Curva V/F (NVAPI)"
+                : "Trava de Clock (NVML)";
+
+        if (TextGpuVfReadback != null)
+        {
+            if (res.Success)
+            {
+                string warn = !string.IsNullOrWhiteSpace(res.WarningMessage) ? $" · {res.WarningMessage}" : "";
+                TextGpuVfReadback.Text = $"Ponto efetivo: {res.ActualMv} mV @ {res.ActualMhz} MHz{warn}";
+                TextGpuVfReadback.Foreground = (Brush)FindResource("Accent");
+            }
+            else
+            {
+                TextGpuVfReadback.Text = $"Falha ao aplicar undervolt: {res.WarningMessage ?? nvCtrl.LastError ?? "erro do driver"}";
+                TextGpuVfReadback.Foreground = (Brush)FindResource("Muted");
+            }
+        }
+
+        if (TextGpuOcResult != null)
+        {
+            TextGpuOcResult.Text = res.Success
+                ? $"Undervolt Precisão ativo ({res.BackendUsed}): {res.ActualMv} mV @ {res.ActualMhz} MHz. Rode 'Verificar Estabilidade (TDR)' para validar."
+                : $"Não foi possível aplicar Undervolt Precisão: {res.WarningMessage ?? "verifique permissões"}.";
+            TextGpuOcResult.Foreground = (Brush)FindResource(res.Success ? "Accent" : "Muted");
+        }
+        UpdateOcGpuState();
+    }
+
+    private void BtnGpuCheckVfStability_Click(object sender, RoutedEventArgs e)
+    {
+        var errs = OcCheck.ErrorsSince(DateTime.Now.AddMinutes(-15));
+        if (TextGpuVfReadback != null)
+        {
+            if (errs.GpuResets > 0 || errs.Whea > 0)
+            {
+                TextGpuVfReadback.Text = $"Instabilidade detectada (GPU TDR: {errs.GpuResets} · WHEA: {errs.Whea}). Sugestão: suba +15 mV ou reduza -30 MHz. Último: {errs.LastDetail ?? "—"}";
+                TextGpuVfReadback.Foreground = (Brush)FindResource("Muted");
+            }
+            else
+            {
+                TextGpuVfReadback.Text = "Nenhum erro TDR (nvlddmkm 13/153 ou Display 4101) nem WHEA nos últimos 15 minutos.";
+                TextGpuVfReadback.Foreground = (Brush)FindResource("Accent");
+            }
+        }
+    }
+
     private void BtnGpuApplyOc_Click(object sender, RoutedEventArgs e)
     {
-        if (_gpuController == null) return;
+        if (_gpuController == null || !RequireAdmin()) return;
         int core = (int)(SliderGpuCoreOffset?.Value ?? 0);
         int mem = (int)(SliderGpuMemOffset?.Value ?? 0);
         int power = (int)(SliderGpuPowerPercent?.Value ?? 100);
         int temp = (int)(SliderGpuTempLimit?.Value ?? 83);
 
+        var nvCtrl = _gpuController as NvidiaGpuController;
         bool okClocks = _gpuController.SetClocks(core, mem);
+        string? clockErr = nvCtrl?.LastError;
+
         bool okPower = _gpuController.SetPowerAndTempLimits(power, temp);
+        string? powerErr = nvCtrl?.LastError;
 
         if (TextGpuOcResult != null)
         {
-            TextGpuOcResult.Text = $"GPU configurada: Core {core:+0;-0;0} MHz · VRAM {mem:+0;-0;0} MHz · Power {power}% · Temp {temp}°C.";
-            TextGpuOcResult.Foreground = (Brush)FindResource("Accent");
+            if (okClocks && okPower)
+            {
+                string extra = !string.IsNullOrWhiteSpace(powerErr) ? $" (Aviso: {powerErr})" : "";
+                TextGpuOcResult.Text = $"GPU aplicada: Core {core:+0;-0;0} MHz · VRAM {mem:+0;-0;0} MHz · Power {power}% · Temp {temp}°C.{extra}";
+                TextGpuOcResult.Foreground = (Brush)FindResource("Accent");
+            }
+            else
+            {
+                var detalhes = new List<string>();
+                detalhes.Add(okClocks ? $"Clocks OK ({core:+0;-0;0}/{mem:+0;-0;0} MHz)" : $"Clocks falharam ({clockErr ?? "erro do driver"})");
+                detalhes.Add(okPower ? $"Power OK ({power}%)" : $"Power falhou ({powerErr ?? "erro do driver"})");
+                TextGpuOcResult.Text = "Aplicação parcial/falha: " + string.Join(" · ", detalhes);
+                TextGpuOcResult.Foreground = (Brush)FindResource("Muted");
+            }
         }
+        UpdateOcGpuState();
     }
 
     private void BtnGpuLockVfp_Click(object sender, RoutedEventArgs e)
     {
-        if (_gpuController == null) return;
+        if (_gpuController == null || !RequireAdmin()) return;
         int clock = (int)(SliderGpuVfpLock?.Value ?? 2500);
         bool ok = _gpuController.SetVfpLock(clock, 0);
+        string? err = (_gpuController as NvidiaGpuController)?.LastError;
 
         if (TextGpuOcResult != null)
         {
-            TextGpuOcResult.Text = ok
-                ? $"P-State travado em {clock} MHz para undervolt estável. Tensão e frequência estabilizadas."
-                : $"Comando de trava de clock enviado ({clock} MHz).";
-            TextGpuOcResult.Foreground = (Brush)FindResource("Accent");
+            if (ok)
+            {
+                _ocClockCap = (uint)clock;
+                TextGpuOcResult.Text = $"Teto de clock aplicado em {clock} MHz (idle preservado em 210 MHz). Combine com Core Offset positivo para undervolt.";
+                TextGpuOcResult.Foreground = (Brush)FindResource("Accent");
+            }
+            else
+            {
+                TextGpuOcResult.Text = $"Não foi possível aplicar o teto de clock ({clock} MHz): {err ?? "erro do driver"}.";
+                TextGpuOcResult.Foreground = (Brush)FindResource("Muted");
+            }
         }
+        UpdateOcGpuState();
     }
 
     private void BtnGpuUnlockVfp_Click(object sender, RoutedEventArgs e)
     {
-        if (_gpuController == null) return;
-        _gpuController.ResetVfpLock();
+        if (_gpuController == null || !RequireAdmin()) return;
+        bool ok = _gpuController.ResetVfpLock();
+        string? err = (_gpuController as NvidiaGpuController)?.LastError;
+        if (ok) _ocClockCap = null;
+
         if (TextGpuOcResult != null)
         {
-            TextGpuOcResult.Text = "Trava de clock removida. GPU retornou ao gerenciamento dinâmico de frequências.";
+            TextGpuOcResult.Text = ok
+                ? "Teto de clock removido. GPU retornou ao gerenciamento dinâmico de frequências."
+                : $"Não foi possível remover a trava de clock: {err ?? "erro do driver"}.";
             TextGpuOcResult.Foreground = (Brush)FindResource("Muted");
         }
+        UpdateOcGpuState();
     }
 
     private void BtnGpuResetDefaults_Click(object sender, RoutedEventArgs e)
     {
-        if (_gpuController == null) return;
-        _gpuController.ResetToDefaults();
+        if (_gpuController == null || !RequireAdmin()) return;
+        bool ok = _gpuController.ResetToDefaults();
+        _ocClockCap = null;
 
+        var nvCtrl = _gpuController as NvidiaGpuController;
         if (SliderGpuCoreOffset != null) SliderGpuCoreOffset.Value = 0;
         if (SliderGpuMemOffset != null) SliderGpuMemOffset.Value = 0;
-        if (SliderGpuPowerPercent != null) SliderGpuPowerPercent.Value = 100;
-        if (SliderGpuTempLimit != null) SliderGpuTempLimit.Value = 83;
+        if (SliderGpuPowerPercent != null) SliderGpuPowerPercent.Value = Math.Clamp(100, SliderGpuPowerPercent.Minimum, SliderGpuPowerPercent.Maximum);
+        if (SliderGpuTempLimit != null) SliderGpuTempLimit.Value = nvCtrl != null
+            ? Math.Clamp(nvCtrl.DefaultTempLimitC, SliderGpuTempLimit.Minimum, SliderGpuTempLimit.Maximum)
+            : 83;
 
         if (TextGpuOcResult != null)
         {
-            TextGpuOcResult.Text = "Configurações da placa de vídeo restauradas para os padrões de fábrica.";
+            TextGpuOcResult.Text = ok
+                ? "Configurações da placa de vídeo restauradas para os padrões de fábrica."
+                : $"Restauração concluída com avisos: {nvCtrl?.LastError ?? "verifique permissões de administrador"}.";
             TextGpuOcResult.Foreground = (Brush)FindResource("Muted");
         }
+        UpdateOcGpuState();
     }
 
     private void BtnAmdSpptBackup_Click(object sender, RoutedEventArgs e)

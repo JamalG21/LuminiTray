@@ -22,7 +22,8 @@ public enum CurveTempSource
 {
     Cpu,
     Gpu,
-    MixedMax // Maior entre CPU e GPU
+    MixedMax,   // Maior entre CPU e GPU
+    GpuHotSpot  // GPU Hot Spot (ponto mais quente do silício)
 }
 
 public sealed class FanCurvePoint
@@ -47,29 +48,31 @@ public sealed class FanCurve
 
     public FanCurve()
     {
-        // Curva padrão suave de 6 pontos para controle fino e preciso
-        Points.Add(new FanCurvePoint(25, 20));
-        Points.Add(new FanCurvePoint(40, 30));
-        Points.Add(new FanCurvePoint(55, 45));
-        Points.Add(new FanCurvePoint(68, 60));
-        Points.Add(new FanCurvePoint(78, 80));
+        // Curva padrão equilibrada com platô suave em idle/navegação (anti-sanfona em Ryzen X3D / Intel modernos)
+        Points.Add(new FanCurvePoint(38, 25));
+        Points.Add(new FanCurvePoint(52, 32));
+        Points.Add(new FanCurvePoint(64, 45));
+        Points.Add(new FanCurvePoint(74, 62));
+        Points.Add(new FanCurvePoint(82, 82));
         Points.Add(new FanCurvePoint(88, 100));
+        RampUpSeconds = 4.0;
+        RampDownSeconds = 9.0;
     }
 
     public static FanCurve CreateQuiet(CurveTempSource source = CurveTempSource.Cpu) => new()
     {
         Name = "Silencioso",
         TempSource = source,
-        RampUpSeconds = 5.0,
-        RampDownSeconds = 10.0,
+        RampUpSeconds = 6.0,
+        RampDownSeconds = 12.0,
         Points = new List<FanCurvePoint>
         {
-            new(30, 15),
-            new(45, 25),
-            new(60, 38),
-            new(72, 50),
-            new(82, 75),
-            new(90, 100)
+            new(40, 20),
+            new(55, 25),
+            new(65, 35),
+            new(75, 50),
+            new(83, 72),
+            new(90, 95)
         }
     };
 
@@ -77,33 +80,67 @@ public sealed class FanCurve
     {
         Name = "Desempenho",
         TempSource = source,
-        RampUpSeconds = 2.0,
-        RampDownSeconds = 6.0,
+        RampUpSeconds = 2.5,
+        RampDownSeconds = 7.0,
         Points = new List<FanCurvePoint>
         {
-            new(25, 35),
-            new(40, 50),
-            new(55, 65),
-            new(68, 80),
-            new(78, 95),
-            new(85, 100)
+            new(35, 32),
+            new(50, 42),
+            new(62, 58),
+            new(72, 76),
+            new(80, 92),
+            new(86, 100)
         }
     };
 
-    public static FanCurve CreateGpuDefault() => new()
+    public static FanCurve CreateGpuQuiet(CurveTempSource source = CurveTempSource.Gpu) => new()
     {
-        Name = "Padrão GPU",
-        TempSource = CurveTempSource.Gpu,
+        Name = "Silencioso (GPU)",
+        TempSource = source,
+        RampUpSeconds = 4.0,
+        RampDownSeconds = 10.0,
+        Points = new List<FanCurvePoint>
+        {
+            new(45, 0),   // Zero RPM seguro (via Auto do VBIOS)
+            new(52, 30),  // Piso mínimo seguro NVIDIA RTX
+            new(62, 38),
+            new(70, 50),
+            new(78, 68),
+            new(85, 90)
+        }
+    };
+
+    public static FanCurve CreateGpuDefault(CurveTempSource source = CurveTempSource.Gpu) => new()
+    {
+        Name = "Equilibrado (GPU)",
+        TempSource = source,
+        RampUpSeconds = 3.0,
+        RampDownSeconds = 8.0,
+        Points = new List<FanCurvePoint>
+        {
+            new(42, 0),   // Zero RPM em repouso
+            new(50, 32),  // Partida acima do mínimo VBIOS
+            new(60, 45),
+            new(68, 58),
+            new(76, 75),
+            new(83, 100)
+        }
+    };
+
+    public static FanCurve CreateGpuPerformance(CurveTempSource source = CurveTempSource.Gpu) => new()
+    {
+        Name = "Desempenho (GPU)",
+        TempSource = source,
         RampUpSeconds = 2.0,
         RampDownSeconds = 6.0,
         Points = new List<FanCurvePoint>
         {
-            new(35, 0),   // Zero RPM em repouso
-            new(48, 30),  // Acionamento suave
-            new(60, 45),  // Carga moderada
-            new(70, 62),  // Jogos exigentes
-            new(78, 82),  // Carga pesada
-            new(85, 100)  // Limite térmico
+            new(35, 30),  // Rotação mínima silenciosa contínua
+            new(48, 40),
+            new(58, 55),
+            new(66, 72),
+            new(74, 88),
+            new(80, 100)
         }
     };
 
@@ -147,12 +184,41 @@ public sealed class FanChannel
     public bool IsManual { get; set; }
     public bool IsReadOnly { get; set; }
     public bool IsLocked100 { get; set; } // Trava de segurança para Bomba de Water Cooler (AIO)
+    public float MinSafePwm { get; set; } = 0f; // Piso mínimo do VBIOS (ex.: 30% em RTX 30/40/50)
+    public bool IsInZeroRpmAuto { get; private set; }
     public DateTime LastPulseTime { get; set; } = DateTime.MinValue; // Heartbeat anti-timeout para BIOS / Super I/O
 
     public FanCurve Curve { get; set; } = new();
     public double SmoothedTemp { get; set; } = 40.0;
     public double AppliedFilteredPwm { get; set; } = 40.0;
     public DateTime LastUpdateTime { get; set; } = DateTime.UtcNow;
+
+    /// <summary>
+    /// Resolve o comando PWM seguro para GPUs NVIDIA: nunca envia Manual(0..MinSafePwm-1),
+    /// delegando para Auto (Zero RPM nativo do VBIOS) com histerese de partida/parada.
+    /// </summary>
+    public static (bool UseAutoZeroRpm, float SafePwm) ResolveSafeGpuPwm(float requestedPwm, float minSafePwm, bool currentlyInZeroRpm)
+    {
+        requestedPwm = Math.Clamp(requestedPwm, 0f, 100f);
+        if (minSafePwm <= 0f)
+            return (false, requestedPwm);
+
+        if (requestedPwm <= 5f)
+            return (true, 0f);
+
+        if (requestedPwm < minSafePwm)
+        {
+            if (currentlyInZeroRpm)
+                return (true, 0f);
+
+            if (requestedPwm <= Math.Max(5f, minSafePwm - 8f))
+                return (true, 0f);
+
+            return (false, minSafePwm);
+        }
+
+        return (false, requestedPwm);
+    }
 
     public void SetPwm(float percent)
     {
@@ -172,13 +238,33 @@ public sealed class FanChannel
         }
         else if (SourceType == FanSourceType.NvidiaGpu)
         {
+            var (useAuto, safePwm) = ResolveSafeGpuPwm(percent, MinSafePwm, IsInZeroRpmAuto);
+            if (useAuto)
+            {
+                if (!IsInZeroRpmAuto)
+                    RestoreNvidiaCoolerToAuto();
+                IsInZeroRpmAuto = true;
+                TargetPwm = 0f;
+                CurrentPwm = 0f;
+                return;
+            }
+
+            IsInZeroRpmAuto = false;
+            TargetPwm = safePwm;
             try
             {
+                if (LhmControlSensor?.Control != null)
+                {
+                    LhmControlSensor.Control.SetSoftware(safePwm);
+                    CurrentPwm = safePwm;
+                    return;
+                }
+
                 var gpus = PhysicalGPU.GetPhysicalGPUs();
                 if (GpuIndex >= 0 && GpuIndex < gpus.Length)
                 {
-                    gpus[GpuIndex].CoolerInformation.SetCoolerSettings(CoolerId, (int)Math.Round(percent));
-                    CurrentPwm = percent;
+                    gpus[GpuIndex].CoolerInformation.SetCoolerSettings(CoolerId, (int)Math.Round(safePwm));
+                    CurrentPwm = safePwm;
                 }
             }
             catch { }
@@ -203,10 +289,30 @@ public sealed class FanChannel
         }
     }
 
+    private void RestoreNvidiaCoolerToAuto()
+    {
+        try
+        {
+            if (LhmControlSensor?.Control != null)
+            {
+                LhmControlSensor.Control.SetDefault();
+                return;
+            }
+
+            var gpus = PhysicalGPU.GetPhysicalGPUs();
+            if (GpuIndex >= 0 && GpuIndex < gpus.Length)
+            {
+                gpus[GpuIndex].CoolerInformation.RestoreCoolerSettingsToDefault(CoolerId);
+            }
+        }
+        catch { }
+    }
+
     public void RestoreDefault()
     {
         IsManual = false;
         IsLocked100 = false;
+        IsInZeroRpmAuto = false;
         if (IsReadOnly) return;
 
         if (SourceType is FanSourceType.Motherboard or FanSourceType.Controller)
@@ -219,15 +325,7 @@ public sealed class FanChannel
         }
         else if (SourceType == FanSourceType.NvidiaGpu)
         {
-            try
-            {
-                var gpus = PhysicalGPU.GetPhysicalGPUs();
-                if (GpuIndex >= 0 && GpuIndex < gpus.Length)
-                {
-                    gpus[GpuIndex].CoolerInformation.RestoreCoolerSettingsToDefault(CoolerId);
-                }
-            }
-            catch { }
+            RestoreNvidiaCoolerToAuto();
         }
         else if (SourceType == FanSourceType.AmdGpu)
         {
@@ -261,11 +359,18 @@ public sealed class FanControlService : IDisposable
     private bool _isInitialized;
     private bool _disposed;
     private ISensor? _gpuFanRpmSensor;
+    private readonly List<ISensor> _gpuFanRpmSensors = new();
+    private readonly List<ISensor> _gpuFanControlSensors = new();
     private System.Threading.Timer? _backgroundTimer;
 
     public ObservableCollection<FanChannel> Channels => _channels;
     public double LastCpuTemp { get; private set; } = 40.0;
     public double LastGpuTemp { get; private set; } = 40.0;
+    public double LastGpuHotSpotTemp { get; private set; } = 40.0;
+    public bool HasGpuHotSpotSensor { get; private set; }
+
+    public double GetActiveGpuCurveTemp() =>
+        (GpuCurve.TempSource == CurveTempSource.GpuHotSpot && HasGpuHotSpotSensor) ? LastGpuHotSpotTemp : LastGpuTemp;
 
     public HardwarePlatformInfo PlatformInfo { get; private set; } = HardwarePlatformInfo.Detect();
     public NotebookThermalBackend ThermalBackend { get; } = new();
@@ -319,6 +424,8 @@ public sealed class FanControlService : IDisposable
         {
             _channels.Clear();
             _gpuFanRpmSensor = null;
+            _gpuFanRpmSensors.Clear();
+            _gpuFanControlSensors.Clear();
 
             // 1. Placa-mãe Super I/O e sensores de telemetria via LibreHardwareMonitor
             // Sincroniza com o lock do SensorMonitor para evitar concorrência no barramento LPC/SMBus
@@ -345,8 +452,16 @@ public sealed class FanControlService : IDisposable
                     var coolerInfo = gpu.CoolerInformation;
                     var coolers = coolerInfo.Coolers.ToList();
                     int cIndex = 1;
+                    int coolerFlatIdx = 0;
                     foreach (var cooler in coolers)
                     {
+                        var lhmCtrl = coolerFlatIdx < _gpuFanControlSensors.Count ? _gpuFanControlSensors[coolerFlatIdx] : null;
+                        var lhmRpm = coolerFlatIdx < _gpuFanRpmSensors.Count ? _gpuFanRpmSensors[coolerFlatIdx] : _gpuFanRpmSensor;
+                        coolerFlatIdx++;
+
+                        float hwMin = Math.Max(lhmCtrl?.Control?.MinSoftwareValue ?? 0f, cooler.DefaultMinimumLevel);
+                        float minSafe = Math.Clamp(Math.Max(30f, hwMin), 30f, 50f);
+
                         var ch = new FanChannel
                         {
                             Id = $"GPU_NV_{i}_{cooler.CoolerId}",
@@ -355,10 +470,12 @@ public sealed class FanControlService : IDisposable
                             SourceType = FanSourceType.NvidiaGpu,
                             GpuIndex = i,
                             CoolerId = cooler.CoolerId,
+                            MinSafePwm = minSafe,
                             CurrentPwm = cooler.CurrentLevel,
                             TargetPwm = cooler.CurrentLevel,
-                            LhmRpmSensor = _gpuFanRpmSensor,
-                            CurrentRpm = _gpuFanRpmSensor?.Value ?? 0f,
+                            LhmControlSensor = lhmCtrl,
+                            LhmRpmSensor = lhmRpm,
+                            CurrentRpm = lhmRpm?.Value ?? 0f,
                             Curve = GpuCurve
                         };
                         _channels.Add(ch);
@@ -473,10 +590,17 @@ public sealed class FanControlService : IDisposable
             hw.HardwareType == HardwareType.GpuAmd ||
             hw.HardwareType == HardwareType.GpuIntel)
         {
-            var gpuFan = hw.Sensors.FirstOrDefault(s => s.SensorType == SensorType.Fan);
-            if (gpuFan != null)
+            foreach (var s in hw.Sensors)
             {
-                _gpuFanRpmSensor = gpuFan;
+                if (s.SensorType == SensorType.Fan)
+                {
+                    _gpuFanRpmSensors.Add(s);
+                    _gpuFanRpmSensor ??= s;
+                }
+                else if (s.SensorType == SensorType.Control)
+                {
+                    _gpuFanControlSensors.Add(s);
+                }
             }
             return;
         }
@@ -557,7 +681,7 @@ public sealed class FanControlService : IDisposable
             {
                 ch.CurrentRpm = ch.LhmRpmSensor.Value.Value;
             }
-            if (!IsControlActive && ch.LhmControlSensor?.Value != null)
+            if (ch.LhmControlSensor?.Value != null && (!IsControlActive || !ch.IsInZeroRpmAuto))
             {
                 ch.CurrentPwm = ch.LhmControlSensor.Value.Value;
             }
@@ -603,6 +727,7 @@ public sealed class FanControlService : IDisposable
             {
                 CurveTempSource.Cpu => LastCpuTemp,
                 CurveTempSource.Gpu => LastGpuTemp,
+                CurveTempSource.GpuHotSpot => HasGpuHotSpotSensor ? LastGpuHotSpotTemp : LastGpuTemp,
                 CurveTempSource.MixedMax => Math.Max(LastCpuTemp, LastGpuTemp),
                 _ => ch.SourceType == FanSourceType.Motherboard ? LastCpuTemp : LastGpuTemp
             };
@@ -626,7 +751,7 @@ public sealed class FanControlService : IDisposable
             float targetFloat = (float)Math.Round(targetCurvePwm);
 
             // Injeta no controlador somente se houver variação (evita saturar barramento/driver)
-            if (Math.Abs(ch.CurrentPwm - targetFloat) >= 0.8f)
+            if (Math.Abs(ch.TargetPwm - targetFloat) >= 0.8f)
             {
                 ch.SetPwm(targetFloat);
             }
@@ -660,6 +785,17 @@ public sealed class FanControlService : IDisposable
         if (gpuTemp.HasValue && gpuTemp.Value > 0)
         {
             LastGpuTemp = gpuTemp.Value;
+        }
+
+        var hotSpot = _monitor.GpuHotSpotTemperature;
+        if (hotSpot.HasValue && hotSpot.Value > 0)
+        {
+            HasGpuHotSpotSensor = true;
+            LastGpuHotSpotTemp = hotSpot.Value;
+        }
+        else if (!HasGpuHotSpotSensor)
+        {
+            LastGpuHotSpotTemp = LastGpuTemp;
         }
     }
 
